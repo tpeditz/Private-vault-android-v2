@@ -50,7 +50,17 @@ internal class PendingOtaDownloadStore(private val directory: File) {
     }
 
     fun clear() {
-        // Never touch any other application files or vault data.
-        directory.listFiles()?.forEach { it.delete() }
+        // Delete only artifacts owned by PendingOtaDownloadStore; never touch PolicyCacheStore
+        // (`control-policy-cache.json`) or any other application/vault files.
+        val files = directory.listFiles() ?: return
+        for (file in files) {
+            val name = file.name
+            val isOwned = name == "pending-update.json" ||
+                name == "pending-update.tmp" ||
+                (name.startsWith("private-vault-v2-") && (name.endsWith(".apk") || name.endsWith(".apk.tmp")))
+            if (isOwned) {
+                runCatching { file.delete() }
+            }
+        }
     }
 }

@@ -421,6 +421,13 @@ class MainActivity : FragmentActivity() {
                             }
                         }
                     ) { innerPadding ->
+                        LaunchedEffect(uiState.activeSnackbarMessage, uiState.activeErrorMessage) {
+                            val msg = uiState.activeErrorMessage ?: uiState.activeSnackbarMessage
+                            if (!msg.isNullOrBlank()) {
+                                viewModel.clearActiveFeedbackMessages()
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -460,7 +467,13 @@ class MainActivity : FragmentActivity() {
                                                         ContextCompat.getMainExecutor(this@MainActivity),
                                                         object : BiometricPrompt.AuthenticationCallback() {
                                                             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                                                val authCipher = result.cryptoObject?.cipher ?: cipher
+                                                                val authCipher = result.cryptoObject?.cipher
+                                                                if (authCipher == null) {
+                                                                    scope.launch {
+                                                                        snackbarHostState.showSnackbar("Biometric verification did not return a cryptographic session. Use your master password.")
+                                                                    }
+                                                                    return
+                                                                }
                                                                 viewModel.unlockWithBiometric(authCipher) { success, err ->
                                                                     if (!success) {
                                                                         scope.launch { snackbarHostState.showSnackbar(err ?: "Biometrics failed") }
@@ -569,10 +582,10 @@ class MainActivity : FragmentActivity() {
                                             onBack = { viewModel.navigateBack() }
                                         )
                                     }
-                                    is SecondaryDestination.Tools -> {
+                                    is SecondaryDestination.Tools, is SecondaryDestination.ToolsStrengthAudit -> {
                                         ToolsScreen(
                                             uiState = uiState,
-                                            initialTab = 0,
+                                            initialTab = if (sec is SecondaryDestination.ToolsStrengthAudit) 1 else 0,
                                             onCopyPassword = { l, p -> viewModel.copySensitivePassword(l, p) },
                                             onSaveAuthenticator = { viewModel.saveAuthenticator(it) },
                                             onDeleteAuthenticator = { viewModel.deleteAuthenticator(it) },
@@ -670,7 +683,9 @@ class MainActivity : FragmentActivity() {
                                                             }
                                                         }.onFailure { err ->
                                                             scope.launch {
-                                                                snackbarHostState.showSnackbar(err.message ?: "Google Sign-In failed.")
+                                                                snackbarHostState.showSnackbar(
+                                                                    com.tpeditz.privatevault.v2.ui.VaultErrorMapper.mapGoogleSignInError(err)
+                                                                )
                                                             }
                                                         }
                                                     }
@@ -733,8 +748,9 @@ class MainActivity : FragmentActivity() {
                                                 cloudRestorePassword = ""
                                                 showCloudRestorePasswordDialog = true
                                             },
-                                            onDeleteSnapshot = { snapFileId ->
+                                            onDeleteSnapshot = { snapFileId, onDeleted ->
                                                 viewModel.deleteCloudSnapshot(snapFileId) { success ->
+                                                    onDeleted(success)
                                                     scope.launch {
                                                         snackbarHostState.showSnackbar(if (success) "Backup deleted" else "Could not delete backup")
                                                     }
@@ -763,7 +779,14 @@ class MainActivity : FragmentActivity() {
                                                             ContextCompat.getMainExecutor(this@MainActivity),
                                                             object : BiometricPrompt.AuthenticationCallback() {
                                                                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                                                    val authCipher = result.cryptoObject?.cipher ?: staged.cipher
+                                                                    val authCipher = result.cryptoObject?.cipher
+                                                                    if (authCipher == null) {
+                                                                        BiometricKeystoreManager.discardStagedAlias(staged.targetAlias)
+                                                                        scope.launch {
+                                                                            snackbarHostState.showSnackbar("Biometric enrollment did not return a verified cipher. Previous settings unchanged.")
+                                                                        }
+                                                                        return
+                                                                    }
                                                                     scope.launch {
                                                                         val ok = viewModel.enrollBiometrics(authCipher, staged.targetAlias)
                                                                         snackbarHostState.showSnackbar(if (ok) "Biometric quick-unlock enrolled" else "Enrollment failed")
@@ -848,6 +871,7 @@ class MainActivity : FragmentActivity() {
                                         FeedbackScreen(
                                             feedbackState = uiState.feedbackState,
                                             betaChannelOptIn = uiState.betaChannelOptIn,
+                                            betaEnrollmentAllowed = uiState.betaEnrollmentAllowed,
                                             onBack = { viewModel.navigateBack() },
                                             onSubmitFeedback = { cat, msg, contact, consent, cb ->
                                                 viewModel.submitFeedback(cat, msg, contact, consent, cb)

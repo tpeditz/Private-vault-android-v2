@@ -144,7 +144,7 @@ class PrivacyAndSecurityUiAndroidTest {
                         cb(emptyList(), "Network unavailable")
                     },
                     onDownloadSnapshot = {},
-                    onDeleteSnapshot = {},
+                    onDeleteSnapshot = { _, _ -> },
                     onBack = {}
                 )
             }

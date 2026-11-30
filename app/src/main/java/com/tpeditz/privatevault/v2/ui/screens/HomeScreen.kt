@@ -617,9 +617,9 @@ fun HomeScreen(
             }
 
             // Recent / Favorites Section (Titles only, no secrets exposed)
-            val favoriteItems = (uiState.notes.filter { it.isFavorite } +
-                uiState.credentials.filter { it.isFavorite } +
-                uiState.secureLinks.filter { it.isFavorite }).take(5)
+            val favoriteItems = (uiState.notes.filter { it.isFavorite && !it.isTrashed } +
+                uiState.credentials.filter { it.isFavorite && !it.isTrashed } +
+                uiState.secureLinks.filter { it.isFavorite && !it.isTrashed }).take(5)
 
             if (favoriteItems.isNotEmpty()) {
                 item {

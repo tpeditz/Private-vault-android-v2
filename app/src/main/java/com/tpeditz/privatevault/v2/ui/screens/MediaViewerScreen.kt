@@ -294,6 +294,8 @@ private fun VideoPlayerContent(
     LaunchedEffect(mediaRecord.id) {
         try {
             dataSource = viewModel.openEncryptedVideoDataSource(mediaRecord)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             playerError = "Unable to open this encrypted video. Check that the vault is unlocked and try again."
         }
@@ -378,6 +380,8 @@ private fun VideoPlayerContent(
                                             mediaPlayer?.release()
                                         }
                                         mediaPlayer = null
+                                        isPrepared = false
+                                        isPlaying = false
                                     }
                                 })
                             }

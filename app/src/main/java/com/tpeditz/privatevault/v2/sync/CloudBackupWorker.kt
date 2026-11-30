@@ -9,7 +9,10 @@ import com.tpeditz.privatevault.v2.data.CloudBackupFrequency
 import com.tpeditz.privatevault.v2.data.CorruptedVaultRecordsException
 import com.tpeditz.privatevault.v2.security.SafeVaultLogger
 import com.tpeditz.privatevault.v2.security.VaultSessionManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /**
  * Background WorkManager worker for scheduled, opt-in Google Drive encrypted snapshots.
@@ -56,12 +59,14 @@ class CloudBackupWorker(
             ?: runCatching { PrivateVaultApplication.instance }.getOrNull()
 
         var stagedSnapshot = CloudBackupScheduler.acquireLatestReadySnapshot(applicationContext, expectedEmail)
+        var stagingFailureMessage: String? = null
+        var stagingRetryable = false
 
-        // If vault is actively unlocked on Real Slot and backup is due (or no snapshot ready yet), stage an immutable snapshot
+        // Only an active, non-wiped Real Slot session can prepare a new encrypted snapshot;
+        // when locked or unauthenticated, the worker only uploads an already-staged encrypted snapshot.
         if (stagedSnapshot == null && app != null && (now - lastCloudMs >= intervalMs || lastCloudMs == 0L)) {
             val session = app.sessionManager.getActiveSession()
-            val recoveryPwd = if (session?.slotId == VaultSessionManager.REAL_SLOT && !session.isWiped)
-                AutoCloudBackupKeyStore.readRecoveryPasswordOrNull(applicationContext) else null
+            val recoveryPwd = AutoCloudBackupKeyStore.readRecoveryPasswordForRealSession(applicationContext, session)
             if (session != null &&
                 session.slotId == VaultSessionManager.REAL_SLOT &&
                 !session.isWiped &&
@@ -81,12 +86,16 @@ class CloudBackupWorker(
                         )
                     }
                     stagedSnapshot = CloudBackupScheduler.acquireLatestReadySnapshot(applicationContext, expectedEmail)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: CorruptedVaultRecordsException) {
                     SafeVaultLogger.e("CloudBackupWorker", "Aborted automatic backup because some vault items could not be read", e)
                     prefs.setAutoCloudBackupStatus("Some vault items could not be read — backup not created")
                     return Result.failure()
                 } catch (e: Exception) {
                     SafeVaultLogger.e("CloudBackupWorker", "Failed staging automatic snapshot while unlocked", e)
+                    stagingFailureMessage = classifyStagingExceptionMessage(e)
+                    stagingRetryable = true
                 } finally {
                     java.util.Arrays.fill(recoveryPwd, '\u0000')
                 }
@@ -94,15 +103,22 @@ class CloudBackupWorker(
         }
 
         if (stagedSnapshot == null) {
-            if (now - lastCloudMs >= intervalMs || lastCloudMs == 0L) {
-                val hasKey = AutoCloudBackupKeyStore.hasRecoveryPassword(applicationContext)
-                if (!hasKey) {
-                    prefs.setAutoCloudBackupStatus("Setup incomplete — set an automatic backup password")
-                } else {
-                    prefs.setAutoCloudBackupStatus("Waiting for vault unlock to prepare backup")
-                }
+            val isDue = now - lastCloudMs >= intervalMs || lastCloudMs == 0L
+            val hasKey = if (isDue && stagingFailureMessage == null) {
+                AutoCloudBackupKeyStore.hasRecoveryPassword(applicationContext)
+            } else {
+                true
             }
-            return Result.success()
+            val (statusToPersist, result) = resolveNoSnapshotOutcome(
+                stagingFailureMessage = stagingFailureMessage,
+                stagingRetryable = stagingRetryable,
+                isBackupDue = isDue,
+                hasRecoveryKey = hasKey
+            )
+            if (statusToPersist != null) {
+                prefs.setAutoCloudBackupStatus(statusToPersist)
+            }
+            return result
         }
 
         val activeSnapshotId = stagedSnapshot.meta.snapshotId
@@ -147,7 +163,41 @@ class CloudBackupWorker(
                 }
             }
         } finally {
-            CloudBackupScheduler.releaseUploadClaim(activeSnapshotId)
+            withContext(NonCancellable) {
+                CloudBackupScheduler.releaseUploadClaim(activeSnapshotId)
+            }
+        }
+    }
+
+    companion object {
+        internal fun classifyStagingExceptionMessage(error: Throwable): String {
+            val isSpace = error.message?.contains("space", ignoreCase = true) == true ||
+                error.message?.contains("ENOSPC", ignoreCase = true) == true
+            return if (isSpace) {
+                "Not enough storage space to prepare backup"
+            } else {
+                "Could not prepare encrypted backup — will retry"
+            }
+        }
+
+        internal fun resolveNoSnapshotOutcome(
+            stagingFailureMessage: String?,
+            stagingRetryable: Boolean,
+            isBackupDue: Boolean,
+            hasRecoveryKey: Boolean
+        ): Pair<String?, Result> {
+            if (stagingFailureMessage != null) {
+                return stagingFailureMessage to if (stagingRetryable) Result.retry() else Result.failure()
+            }
+            if (!isBackupDue) {
+                return null to Result.success()
+            }
+            val status = if (!hasRecoveryKey) {
+                "Setup incomplete — set an automatic backup password"
+            } else {
+                "Waiting for vault unlock to prepare backup"
+            }
+            return status to Result.success()
         }
     }
 }

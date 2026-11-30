@@ -58,6 +58,7 @@ import com.tpeditz.privatevault.v2.policy.ReleaseChannel
 fun FeedbackScreen(
     feedbackState: PolicyFeedbackState,
     betaChannelOptIn: Boolean,
+    betaEnrollmentAllowed: Boolean = true,
     onBack: () -> Unit,
     onSubmitFeedback: (
         category: String,
@@ -79,7 +80,11 @@ fun FeedbackScreen(
     var isSubmitting by remember { mutableStateOf(false) }
     var showPreviewDialog by remember { mutableStateOf(false) }
 
-    val channelLabel = if (betaChannelOptIn) ReleaseChannel.BETA.wireValue else ReleaseChannel.STABLE.wireValue
+    val channelLabel = if (betaChannelOptIn && betaEnrollmentAllowed) {
+        ReleaseChannel.BETA.wireValue
+    } else {
+        ReleaseChannel.STABLE.wireValue
+    }
 
     Scaffold(
         topBar = {
@@ -279,6 +284,7 @@ fun FeedbackScreen(
 
                             Button(
                                 onClick = {
+                                    if (isSubmitting) return@Button
                                     if (!feedbackState.isSubmissionAllowed) {
                                         onSubmitDisabledNotice(
                                             feedbackState.disabledReason

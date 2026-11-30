@@ -347,8 +347,17 @@ fun SecuritySettingsScreen(
     }
 
     if (showDecoyDialog) {
+        val resetDecoyFields = {
+            primaryPwdForDecoy = ""
+            decoyPwd = ""
+            confirmDecoyPwd = ""
+            decoyError = null
+        }
         AlertDialog(
-            onDismissRequest = { showDecoyDialog = false },
+            onDismissRequest = {
+                resetDecoyFields()
+                showDecoyDialog = false
+            },
             title = { Text("Setup Decoy Vault") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -395,6 +404,10 @@ fun SecuritySettingsScreen(
                                 decoyError = "Decoy password must differ from primary password"
                             } else {
                                 onProvisionDecoy(primaryPwdForDecoy.toCharArray(), decoyPwd.toCharArray())
+                                primaryPwdForDecoy = ""
+                                decoyPwd = ""
+                                confirmDecoyPwd = ""
+                                decoyError = null
                                 showDecoyDialog = false
                             }
                         }
@@ -404,7 +417,13 @@ fun SecuritySettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDecoyDialog = false }) {
+                TextButton(onClick = {
+                    primaryPwdForDecoy = ""
+                    decoyPwd = ""
+                    confirmDecoyPwd = ""
+                    decoyError = null
+                    showDecoyDialog = false
+                }) {
                     Text("Cancel")
                 }
             }
@@ -413,7 +432,11 @@ fun SecuritySettingsScreen(
 
     if (showDisableDecoyDialog) {
         AlertDialog(
-            onDismissRequest = { showDisableDecoyDialog = false },
+            onDismissRequest = {
+                primaryPwdForDisableDecoy = ""
+                disableDecoyError = null
+                showDisableDecoyDialog = false
+            },
             title = { Text("Disable Decoy Vault") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -438,6 +461,8 @@ fun SecuritySettingsScreen(
                             disableDecoyError = "Password cannot be empty"
                         } else {
                             onDisableDecoy(primaryPwdForDisableDecoy.toCharArray())
+                            primaryPwdForDisableDecoy = ""
+                            disableDecoyError = null
                             showDisableDecoyDialog = false
                         }
                     },
@@ -447,7 +472,11 @@ fun SecuritySettingsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDisableDecoyDialog = false }) {
+                TextButton(onClick = {
+                    primaryPwdForDisableDecoy = ""
+                    disableDecoyError = null
+                    showDisableDecoyDialog = false
+                }) {
                     Text("Cancel")
                 }
             }
@@ -455,8 +484,21 @@ fun SecuritySettingsScreen(
     }
 
     if (showChangePasswordDialog) {
+        var changePwdInFlight by remember { mutableStateOf(false) }
+        val resetChangePwdFields = {
+            currentMasterPwd = ""
+            newMasterPwd = ""
+            confirmNewMasterPwd = ""
+            changePwdError = null
+            changePwdInFlight = false
+        }
         AlertDialog(
-            onDismissRequest = { showChangePasswordDialog = false },
+            onDismissRequest = {
+                if (!changePwdInFlight) {
+                    resetChangePwdFields()
+                    showChangePasswordDialog = false
+                }
+            },
             title = { Text("Change Master Password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -499,6 +541,7 @@ fun SecuritySettingsScreen(
             },
             confirmButton = {
                     Button(
+                    enabled = !changePwdInFlight,
                     onClick = {
                         if (currentMasterPwd.isEmpty()) {
                             changePwdError = "Enter your current password."
@@ -509,8 +552,11 @@ fun SecuritySettingsScreen(
                             } else if (currentMasterPwd == newMasterPwd) {
                                 changePwdError = "New password must be different."
                             } else {
+                                changePwdInFlight = true
                                 onChangeMasterPassword(currentMasterPwd.toCharArray(), newMasterPwd.toCharArray()) { success, err ->
+                                    changePwdInFlight = false
                                     if (success) {
+                                        resetChangePwdFields()
                                         showChangePasswordDialog = false
                                     } else {
                                         changePwdError = err ?: "Incorrect current password."
@@ -520,11 +566,17 @@ fun SecuritySettingsScreen(
                         }
                     }
                 ) {
-                    Text("Update Password")
+                    Text(if (changePwdInFlight) "Updating..." else "Update Password")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showChangePasswordDialog = false }) {
+                TextButton(
+                    enabled = !changePwdInFlight,
+                    onClick = {
+                        resetChangePwdFields()
+                        showChangePasswordDialog = false
+                    }
+                ) {
                     Text("Cancel")
                 }
             }

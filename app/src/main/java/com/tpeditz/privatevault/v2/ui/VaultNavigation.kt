@@ -24,4 +24,5 @@ sealed interface SecondaryDestination {
     data object OtaUpdates : SecondaryDestination
     data object Feedback : SecondaryDestination
     data object About : SecondaryDestination
+    data object ToolsStrengthAudit : SecondaryDestination
 }

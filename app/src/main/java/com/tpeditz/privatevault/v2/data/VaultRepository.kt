@@ -60,7 +60,16 @@ class VaultRepository(
     private val sessionManager: VaultSessionManager,
     private val preferencesRepository: AppPreferencesRepository? = null,
     private val baseFilesDir: File? = null,
-    private val baseCacheDir: File? = null
+    private val baseCacheDir: File? = null,
+    private val lockoutStore: UnlockLockoutStore? = preferencesRepository,
+    private val elapsedClock: () -> Long = {
+        try {
+            android.os.SystemClock.elapsedRealtime()
+        } catch (_: Throwable) {
+            System.currentTimeMillis()
+        }
+    },
+    private val wallClock: () -> Long = { System.currentTimeMillis() }
 ) {
     val filesDir: File get() = baseFilesDir ?: context?.filesDir ?: throw IllegalStateException("filesDir not configured")
     val cacheDir: File get() = baseCacheDir ?: context?.cacheDir ?: throw IllegalStateException("cacheDir not configured")
@@ -125,21 +134,140 @@ class VaultRepository(
 
     private val kdfMutex = Mutex()
     private val vaultMutationMutex = Mutex()
+    private val lockoutMutex = Mutex()
 
     init {
         runCatching { recoverIncompleteRestoreIfPresent() }
     }
 
     @Volatile
+    private var lockoutStateLoaded = false
+
+    @Volatile
     private var failedAttemptCount = 0
+
+    @Volatile
+    private var lockoutDurationMs = 0L
+
+    @Volatile
+    private var lockoutStartedElapsedMs = 0L
+
+    @Volatile
+    private var lockoutStartedWallMs = 0L
 
     @Volatile
     private var lockoutUntilMonotonicMs = 0L
 
+    @Volatile
+    private var lockoutUntilWallMs = 0L
+
+    private fun applyLockoutSnapshotLocked(snap: UnlockLockoutSnapshot) {
+        failedAttemptCount = snap.failedAttemptCount.coerceAtLeast(0)
+        lockoutDurationMs = snap.lockoutDurationMs.coerceIn(0L, AppPreferencesRepository.MAX_UNLOCK_LOCKOUT_MS)
+        lockoutStartedElapsedMs = snap.lockoutStartedElapsedMs.coerceAtLeast(0L)
+        lockoutStartedWallMs = snap.lockoutStartedWallMs.coerceAtLeast(0L)
+        lockoutUntilMonotonicMs = snap.lockoutUntilElapsedMs.coerceAtLeast(0L)
+        lockoutUntilWallMs = snap.lockoutUntilWallMs.coerceAtLeast(0L)
+    }
+
+    private suspend fun ensureLockoutLoaded() {
+        if (lockoutStateLoaded) return
+        lockoutMutex.withLock {
+            if (!lockoutStateLoaded) {
+                val store = lockoutStore
+                if (store != null) {
+                    runCatching { store.readLockoutSnapshot() }
+                        .getOrNull()
+                        ?.let(::applyLockoutSnapshotLocked)
+                }
+                lockoutStateLoaded = true
+            }
+        }
+    }
+
+    private fun computeBoundedRemainingLockoutMs(nowElapsedMs: Long, nowWallMs: Long): Long {
+        val duration = lockoutDurationMs.coerceIn(0L, AppPreferencesRepository.MAX_UNLOCK_LOCKOUT_MS)
+        if (duration <= 0L) return 0L
+
+        val sameBoot = lockoutStartedElapsedMs > 0L &&
+            nowElapsedMs >= lockoutStartedElapsedMs &&
+            lockoutUntilMonotonicMs >= lockoutStartedElapsedMs
+        if (sameBoot) {
+            return (lockoutUntilMonotonicMs - nowElapsedMs).coerceIn(0L, duration)
+        }
+
+        // Reboot occurred (monotonic clock reset) or missing elapsed anchor: reconcile via wall clock.
+        if (lockoutStartedWallMs > 0L && nowWallMs >= lockoutStartedWallMs) {
+            val elapsedWall = (nowWallMs - lockoutStartedWallMs).coerceAtLeast(0L)
+            return (duration - elapsedWall).coerceIn(0L, duration)
+        }
+
+        // Wall clock moved backward across reboot: rebase monotonic window cleanly so lockout stays bounded <= 60s.
+        lockoutStartedElapsedMs = nowElapsedMs
+        lockoutStartedWallMs = nowWallMs
+        lockoutUntilMonotonicMs = nowElapsedMs + duration
+        lockoutUntilWallMs = nowWallMs + duration
+        return duration
+    }
+
+    private suspend fun recordFailedUnlockAttempt(): Int {
+        ensureLockoutLoaded()
+        return lockoutMutex.withLock {
+            failedAttemptCount++
+            val newDuration = when {
+                failedAttemptCount >= 10 -> AppPreferencesRepository.MAX_UNLOCK_LOCKOUT_MS
+                failedAttemptCount >= 5 -> 30_000L
+                else -> 0L
+            }
+            val nowElapsed = elapsedClock()
+            val nowWall = wallClock()
+            if (newDuration > 0L) {
+                lockoutDurationMs = newDuration
+                lockoutStartedElapsedMs = nowElapsed
+                lockoutStartedWallMs = nowWall
+                lockoutUntilMonotonicMs = nowElapsed + newDuration
+                lockoutUntilWallMs = nowWall + newDuration
+            } else {
+                lockoutDurationMs = 0L
+                lockoutStartedElapsedMs = 0L
+                lockoutStartedWallMs = 0L
+                lockoutUntilMonotonicMs = 0L
+                lockoutUntilWallMs = 0L
+            }
+            lockoutStateLoaded = true
+            val snapshot = UnlockLockoutSnapshot(
+                failedAttemptCount = failedAttemptCount,
+                lockoutDurationMs = lockoutDurationMs,
+                lockoutStartedElapsedMs = lockoutStartedElapsedMs,
+                lockoutStartedWallMs = lockoutStartedWallMs,
+                lockoutUntilElapsedMs = lockoutUntilMonotonicMs,
+                lockoutUntilWallMs = lockoutUntilWallMs
+            )
+            lockoutStore?.let { store -> runCatching { store.writeLockoutSnapshot(snapshot) } }
+            val remMs = computeBoundedRemainingLockoutMs(nowElapsed, nowWall)
+            if (remMs > 0L) ((remMs + 999L) / 1000L).toInt() else 0
+        }
+    }
+
+    private suspend fun resetLockoutState() {
+        lockoutMutex.withLock {
+            failedAttemptCount = 0
+            lockoutDurationMs = 0L
+            lockoutStartedElapsedMs = 0L
+            lockoutStartedWallMs = 0L
+            lockoutUntilMonotonicMs = 0L
+            lockoutUntilWallMs = 0L
+            lockoutStateLoaded = true
+            lockoutStore?.let { store -> runCatching { store.clearLockoutSnapshot() } }
+        }
+    }
+
     fun getLockoutRemainingSeconds(): Int {
-        val now = try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }
-        val remainingMs = lockoutUntilMonotonicMs - now
-        return if (remainingMs > 0) ((remainingMs + 999) / 1000).toInt() else 0
+        if (!lockoutStateLoaded && lockoutStore != null) {
+            runCatching { runBlocking { ensureLockoutLoaded() } }
+        }
+        val remainingMs = computeBoundedRemainingLockoutMs(elapsedClock(), wallClock())
+        return if (remainingMs > 0L) ((remainingMs + 999L) / 1000L).toInt() else 0
     }
 
     suspend fun isVaultInitialized(): Boolean = withContext(Dispatchers.IO) {
@@ -584,6 +712,7 @@ class VaultRepository(
      */
     suspend fun unlockVault(passwordChars: CharArray): AuthResult = withContext(Dispatchers.IO) {
         kdfMutex.withLock {
+            ensureLockoutLoaded()
             val remainingLockout = getLockoutRemainingSeconds()
             if (remainingLockout > 0) {
                 return@withLock AuthResult.LockedOut(remainingLockout)
@@ -601,32 +730,17 @@ class VaultRepository(
                 parallelism = realEnv.kdfParallelism
             )
 
-            // 1. Try Slot 0 (Real Vault)
-            var realKek: ByteArray? = null
             var realPayload: CryptoEngine.UnwrappedEnvelopePayload? = null
+            var decoyPayload: CryptoEngine.UnwrappedEnvelopePayload? = null
             try {
-                realKek = CryptoEngine.deriveKeyArgon2id(
-                    passwordChars = passwordChars,
-                    salt = realEnv.kdfSalt,
-                    params = realParams,
-                    normalizeUnicodeNfc = true
-                )
-                realPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
-                    kekBytes = realKek,
-                    nonce = realEnv.envelopeNonce,
-                    slotId = VaultSessionManager.REAL_SLOT,
-                    envelopeVersion = realEnv.envelopeVersion,
-                    params = realParams,
-                    wrappedCiphertext = realEnv.wrappedPayloadCiphertext
-                )
-
-                if (realPayload == null && CryptoEngine.hasDistinctLegacyNonNfcForm(passwordChars)) {
-                    Arrays.fill(realKek, 0.toByte())
+                // 1. Evaluate Slot 0 (Real Vault)
+                var realKek: ByteArray? = null
+                try {
                     realKek = CryptoEngine.deriveKeyArgon2id(
                         passwordChars = passwordChars,
                         salt = realEnv.kdfSalt,
                         params = realParams,
-                        normalizeUnicodeNfc = false
+                        normalizeUnicodeNfc = true
                     )
                     realPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
                         kekBytes = realKek,
@@ -636,61 +750,43 @@ class VaultRepository(
                         params = realParams,
                         wrappedCiphertext = realEnv.wrappedPayloadCiphertext
                     )
-                }
 
-                if (realPayload != null && realPayload.isActiveVault) {
-                    val session = sessionManager.openSessionIfGenerationMatches(
-                        expectedAuthGeneration = authGen,
-                        slotId = VaultSessionManager.REAL_SLOT,
-                        dekBytes = realPayload.dekBytes,
-                        isDecoyConfiguredInRealVault = realPayload.isDecoyPolicyEnabled
-                    )
-                    return@withLock if (session != null) {
-                        failedAttemptCount = 0
-                        lockoutUntilMonotonicMs = 0L
-                        AuthResult.Success(VaultSessionManager.REAL_SLOT, realPayload.isDecoyPolicyEnabled)
-                    } else {
-                        AuthResult.Error("Unlock interrupted by screen-off or lock event.")
+                    if (realPayload == null && CryptoEngine.hasDistinctLegacyNonNfcForm(passwordChars)) {
+                        Arrays.fill(realKek, 0.toByte())
+                        realKek = CryptoEngine.deriveKeyArgon2id(
+                            passwordChars = passwordChars,
+                            salt = realEnv.kdfSalt,
+                            params = realParams,
+                            normalizeUnicodeNfc = false
+                        )
+                        realPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
+                            kekBytes = realKek,
+                            nonce = realEnv.envelopeNonce,
+                            slotId = VaultSessionManager.REAL_SLOT,
+                            envelopeVersion = realEnv.envelopeVersion,
+                            params = realParams,
+                            wrappedCiphertext = realEnv.wrappedPayloadCiphertext
+                        )
                     }
+                } finally {
+                    realKek?.let { Arrays.fill(it, 0.toByte()) }
                 }
-            } finally {
-                realKek?.let { Arrays.fill(it, 0.toByte()) }
-                realPayload?.wipe()
-            }
 
-            // 2. Try Slot 1 (Decoy Vault)
-            if (decoyEnv != null) {
-                val decoyParams = CryptoEngine.KdfParams(
-                    algorithm = decoyEnv.kdfAlgorithm,
-                    memoryKb = decoyEnv.kdfMemoryKb,
-                    iterations = decoyEnv.kdfIterations,
-                    parallelism = decoyEnv.kdfParallelism
-                )
-                var decoyKek: ByteArray? = null
-                var decoyPayload: CryptoEngine.UnwrappedEnvelopePayload? = null
-                try {
-                    decoyKek = CryptoEngine.deriveKeyArgon2id(
-                        passwordChars = passwordChars,
-                        salt = decoyEnv.kdfSalt,
-                        params = decoyParams,
-                        normalizeUnicodeNfc = true
+                // 2. Always evaluate Slot 1 (Decoy / sealed dummy slot) for real-vs-decoy unlock latency parity.
+                if (decoyEnv != null) {
+                    val decoyParams = CryptoEngine.KdfParams(
+                        algorithm = decoyEnv.kdfAlgorithm,
+                        memoryKb = decoyEnv.kdfMemoryKb,
+                        iterations = decoyEnv.kdfIterations,
+                        parallelism = decoyEnv.kdfParallelism
                     )
-                    decoyPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
-                        kekBytes = decoyKek,
-                        nonce = decoyEnv.envelopeNonce,
-                        slotId = VaultSessionManager.DECOY_SLOT,
-                        envelopeVersion = decoyEnv.envelopeVersion,
-                        params = decoyParams,
-                        wrappedCiphertext = decoyEnv.wrappedPayloadCiphertext
-                    )
-
-                    if (decoyPayload == null && CryptoEngine.hasDistinctLegacyNonNfcForm(passwordChars)) {
-                        Arrays.fill(decoyKek, 0.toByte())
+                    var decoyKek: ByteArray? = null
+                    try {
                         decoyKek = CryptoEngine.deriveKeyArgon2id(
                             passwordChars = passwordChars,
                             salt = decoyEnv.kdfSalt,
                             params = decoyParams,
-                            normalizeUnicodeNfc = false
+                            normalizeUnicodeNfc = true
                         )
                         decoyPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
                             kekBytes = decoyKek,
@@ -700,37 +796,66 @@ class VaultRepository(
                             params = decoyParams,
                             wrappedCiphertext = decoyEnv.wrappedPayloadCiphertext
                         )
-                    }
 
-                    if (decoyPayload != null && decoyPayload.isActiveVault) {
-                        val session = sessionManager.openSessionIfGenerationMatches(
-                            expectedAuthGeneration = authGen,
-                            slotId = VaultSessionManager.DECOY_SLOT,
-                            dekBytes = decoyPayload.dekBytes,
-                            isDecoyConfiguredInRealVault = false
-                        )
-                        return@withLock if (session != null) {
-                            failedAttemptCount = 0
-                            lockoutUntilMonotonicMs = 0L
-                            AuthResult.Success(VaultSessionManager.DECOY_SLOT, false)
-                        } else {
-                            AuthResult.Error("Unlock interrupted by lock event.")
+                        if (decoyPayload == null && CryptoEngine.hasDistinctLegacyNonNfcForm(passwordChars)) {
+                            Arrays.fill(decoyKek, 0.toByte())
+                            decoyKek = CryptoEngine.deriveKeyArgon2id(
+                                passwordChars = passwordChars,
+                                salt = decoyEnv.kdfSalt,
+                                params = decoyParams,
+                                normalizeUnicodeNfc = false
+                            )
+                            decoyPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
+                                kekBytes = decoyKek,
+                                nonce = decoyEnv.envelopeNonce,
+                                slotId = VaultSessionManager.DECOY_SLOT,
+                                envelopeVersion = decoyEnv.envelopeVersion,
+                                params = decoyParams,
+                                wrappedCiphertext = decoyEnv.wrappedPayloadCiphertext
+                            )
                         }
+                    } finally {
+                        decoyKek?.let { Arrays.fill(it, 0.toByte()) }
                     }
-                } finally {
-                    decoyKek?.let { Arrays.fill(it, 0.toByte()) }
-                    decoyPayload?.wipe()
                 }
+
+                val matchedReal = realPayload?.takeIf { it.isActiveVault }
+                if (matchedReal != null) {
+                    val session = sessionManager.openSessionIfGenerationMatches(
+                        expectedAuthGeneration = authGen,
+                        slotId = VaultSessionManager.REAL_SLOT,
+                        dekBytes = matchedReal.dekBytes,
+                        isDecoyConfiguredInRealVault = matchedReal.isDecoyPolicyEnabled
+                    )
+                    return@withLock if (session != null) {
+                        resetLockoutState()
+                        AuthResult.Success(VaultSessionManager.REAL_SLOT, matchedReal.isDecoyPolicyEnabled)
+                    } else {
+                        AuthResult.Error("Unlock interrupted by lock event.")
+                    }
+                }
+
+                val matchedDecoy = decoyPayload?.takeIf { it.isActiveVault }
+                if (matchedDecoy != null) {
+                    val session = sessionManager.openSessionIfGenerationMatches(
+                        expectedAuthGeneration = authGen,
+                        slotId = VaultSessionManager.DECOY_SLOT,
+                        dekBytes = matchedDecoy.dekBytes,
+                        isDecoyConfiguredInRealVault = false
+                    )
+                    return@withLock if (session != null) {
+                        resetLockoutState()
+                        AuthResult.Success(VaultSessionManager.DECOY_SLOT, false)
+                    } else {
+                        AuthResult.Error("Unlock interrupted by lock event.")
+                    }
+                }
+            } finally {
+                realPayload?.wipe()
+                decoyPayload?.wipe()
             }
 
-            failedAttemptCount++
-            val nowMs = try { android.os.SystemClock.elapsedRealtime() } catch (_: Throwable) { System.currentTimeMillis() }
-            if (failedAttemptCount >= 10) {
-                lockoutUntilMonotonicMs = nowMs + 60_000L
-            } else if (failedAttemptCount >= 5) {
-                lockoutUntilMonotonicMs = nowMs + 30_000L
-            }
-            val lockoutRem = getLockoutRemainingSeconds()
+            val lockoutRem = recordFailedUnlockAttempt()
             if (lockoutRem > 0) {
                 AuthResult.LockedOut(lockoutRem)
             } else {
@@ -753,6 +878,12 @@ class VaultRepository(
      * Unlocks Slot 0 using Android Keystore wrapped biometric key.
      */
     suspend fun unlockWithBiometric(cipher: Cipher): AuthResult = withContext(Dispatchers.IO) {
+        ensureLockoutLoaded()
+        val remainingLockout = getLockoutRemainingSeconds()
+        if (remainingLockout > 0) {
+            return@withContext AuthResult.LockedOut(remainingLockout)
+        }
+
         val authGen = sessionManager.currentAuthRequestGeneration()
         val realEnv = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT)
             ?: return@withContext AuthResult.Error("Vault not initialized.")
@@ -769,14 +900,13 @@ class VaultRepository(
                 isDecoyConfiguredInRealVault = false
             )
             if (session != null) {
-                failedAttemptCount = 0
-                lockoutUntilMonotonicMs = 0L
+                resetLockoutState()
                 AuthResult.Success(VaultSessionManager.REAL_SLOT, false)
             } else {
-                AuthResult.Error("Biometric unlock interrupted by lock event.")
+                AuthResult.Error("Unlock interrupted by lock event.")
             }
-        } catch (e: Exception) {
-            AuthResult.Error("Biometric decryption failed: ${e.message}")
+        } catch (_: Exception) {
+            AuthResult.Error("Biometric decryption failed.")
         } finally {
             dekBytes?.let { Arrays.fill(it, 0.toByte()) }
         }
@@ -1268,9 +1398,12 @@ class VaultRepository(
         }
     }
 
-    suspend fun deleteItem(itemId: String): Unit = withContext(Dispatchers.IO) {
+    suspend fun deleteItem(itemId: String, expectedSessionId: Long? = null): Unit = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
             val session = sessionManager.requireUnlockedSession()
+            if (expectedSessionId != null && session.sessionId != expectedSessionId) {
+                throw IllegalStateException("Vault session changed before delete completed.")
+            }
             // If media, delete DB records atomically first, then delete physical files
             val mediaEntity = dao.getMediaFileEntity(session.slotId, itemId)
             if (mediaEntity != null) {
@@ -1314,7 +1447,7 @@ class VaultRepository(
             val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
             if (cursor.moveToFirst()) {
-                if (nameIdx != -1) fileName = cursor.getString(nameIdx) ?: fileName
+                if (nameIdx != -1) fileName = sanitizeImportDisplayName(cursor.getString(nameIdx), fileName)
                 if (sizeIdx != -1) fileSize = cursor.getLong(sizeIdx)
             }
         }
@@ -1378,7 +1511,7 @@ class VaultRepository(
                         scaled.compress(Bitmap.CompressFormat.PNG, 85, baos)
                     }
                 } catch (e: Exception) {
-                    SafeVaultLogger.w("MediaImport", "Failed video thumbnail extract: ${e.message}")
+                    SafeVaultLogger.w("MediaImport", "Failed video thumbnail extract", e)
                 } finally {
                     runCatching { retriever.release() }
                 }
@@ -1390,19 +1523,28 @@ class VaultRepository(
                         widthPx = opts.outWidth
                         heightPx = opts.outHeight
                     }
-                    contentResolver.openInputStream(uri)?.use { stream ->
-                        val opts = BitmapFactory.Options().apply {
-                            var sample = 1
-                            while (widthPx / sample > 320 || heightPx / sample > 320) {
-                                sample *= 2
+                    if (widthPx > 0 && heightPx > 0) {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            val opts = BitmapFactory.Options().apply {
+                                var sample = 1
+                                while (widthPx / sample > 320 || heightPx / sample > 320) {
+                                    sample *= 2
+                                }
+                                inSampleSize = sample
                             }
-                            inSampleSize = sample
+                            val bitmap = BitmapFactory.decodeStream(stream, null, opts)
+                            try {
+                                bitmap?.compress(Bitmap.CompressFormat.PNG, 85, baos)
+                            } finally {
+                                bitmap?.recycle()
+                            }
                         }
-                        val bitmap = BitmapFactory.decodeStream(stream, null, opts)
-                        bitmap?.compress(Bitmap.CompressFormat.PNG, 85, baos)
+                    } else {
+                        widthPx = 0
+                        heightPx = 0
                     }
                 } catch (e: Exception) {
-                    SafeVaultLogger.w("MediaImport", "Failed photo thumbnail extract: ${e.message}")
+                    SafeVaultLogger.w("MediaImport", "Failed photo thumbnail extract", e)
                 }
             }
             val out = baos.toByteArray()
@@ -1537,7 +1679,7 @@ class VaultRepository(
             val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
             if (cursor.moveToFirst()) {
-                if (nameIdx != -1) fileName = cursor.getString(nameIdx) ?: fileName
+                if (nameIdx != -1) fileName = sanitizeImportDisplayName(cursor.getString(nameIdx), fileName)
                 if (sizeIdx != -1) fileSize = cursor.getLong(sizeIdx)
             }
         }
@@ -1709,6 +1851,16 @@ class VaultRepository(
         } finally {
             Arrays.fill(fileMediaKey, 0.toByte())
         }
+    }
+
+    private fun sanitizeImportDisplayName(raw: String?, fallback: String): String {
+        val cleaned = raw
+            ?.replace('\\', '_')
+            ?.replace('/', '_')
+            ?.replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
+            ?.trim()
+            .orEmpty()
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") fallback else cleaned.take(180)
     }
 
     private fun atomicReplaceFile(sourceTemp: File, targetFinal: File, label: String) {

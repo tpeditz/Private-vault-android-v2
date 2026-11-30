@@ -118,5 +118,33 @@ class FeedbackValidationTest {
         ).submitFeedback("bug", "Message", null, true)
         assertTrue(rateLimited is SupabaseFeedbackClient.SubmitResult.Rejected)
         assertTrue((rateLimited as SupabaseFeedbackClient.SubmitResult.Rejected).message.contains("Too many", ignoreCase = true))
+
+        // Verify HTTP 503 preserves draft notice and enforces HTTPS unless loopback test flag set
+        val unavailable = SupabaseFeedbackClient(
+            supabaseUrl = "https://lszjacrrqthhdapzvjok.supabase.co",
+            publishableKey = "sb_publishable_test",
+            buildFeedbackEnabled = true,
+            client = OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(503)
+                        .message("Service Unavailable")
+                        .body("{}".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                .build()
+        ).submitFeedback("other", "Offline retry draft", null, true)
+        assertTrue(unavailable is SupabaseFeedbackClient.SubmitResult.Rejected)
+        assertTrue((unavailable as SupabaseFeedbackClient.SubmitResult.Rejected).message.contains("draft was kept", ignoreCase = true))
+
+        val insecureRejected = SupabaseFeedbackClient(
+            supabaseUrl = "http://127.0.0.1:54321",
+            publishableKey = "sb_publishable_test",
+            buildFeedbackEnabled = true,
+            allowLoopbackHttpForTesting = false
+        ).submitFeedback("bug", "Test http rejection", null, true)
+        assertTrue(insecureRejected is SupabaseFeedbackClient.SubmitResult.Rejected)
     }
 }

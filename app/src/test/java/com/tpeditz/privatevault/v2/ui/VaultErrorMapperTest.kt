@@ -70,4 +70,20 @@ class VaultErrorMapperTest {
         val offline = VaultErrorMapper.mapCloudError(UnknownHostException("drive.googleapis.com"))
         assertTrue(offline.contains("internet connection"))
     }
+
+    @Test
+    fun googleSignInErrorsArePrivacySafeAndUserFriendly() {
+        val rawSdkMsg = VaultErrorMapper.mapGoogleSignInError(
+            IllegalStateException("16: [28444] Developer console is not set up correctly for user@example.com")
+        )
+        assertEquals("Couldn't connect to Google Drive. Please try again.", rawSdkMsg)
+        assertFalse(rawSdkMsg.contains("28444"))
+        assertFalse(rawSdkMsg.contains("user@example.com"))
+
+        val networkErr = VaultErrorMapper.mapGoogleSignInError(UnknownHostException("accounts.google.com"))
+        assertEquals("Check your internet connection and try again.", networkErr)
+
+        val cancelledErr = VaultErrorMapper.mapGoogleSignInError(CancellationException("cancelled"))
+        assertEquals("Google sign-in was cancelled.", cancelledErr)
+    }
 }

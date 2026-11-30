@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Bell,
@@ -55,34 +55,127 @@ export const App: React.FC<AppProps> = ({ api = defaultControlCenterApi }) => {
   });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [authRefreshSignal, setAuthRefreshSignal] = useState(0);
+  const authEpochRef = useRef(0);
+  const currentUserIdRef = useRef<string | null>(null);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
+  const clearProtectedWorkspace = useCallback((notice: string | null) => {
+    authEpochRef.current += 1;
+    currentUserIdRef.current = null;
+    setSecurity(EMPTY_SECURITY);
+    setBundle((prev) => ({
+      policyState: prev.policyState,
+      releases: [],
+      announcements: [],
+      featureFlags: [],
+      feedback: [],
+      auditLog: [],
+    }));
+    setLoading(false);
+    if (notice !== null) {
+      setLoadError(notice);
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
-    setLoading(true);
+    const requestEpoch = ++authEpochRef.current;
+    if (!hasLoadedOnceRef.current) {
+      setLoading(true);
+    }
     setLoadError(null);
     try {
       const sec = await api.getSecurityStatus();
+      if (requestEpoch !== authEpochRef.current) return;
+
+      const userChanged = currentUserIdRef.current !== null && currentUserIdRef.current !== sec.userId;
+      currentUserIdRef.current = sec.userId;
+      if (userChanged || !sec.isAuthorizedAdminAal2) {
+        setBundle((prev) => ({
+          policyState: prev.policyState,
+          releases: [],
+          announcements: [],
+          featureFlags: [],
+          feedback: [],
+          auditLog: [],
+        }));
+      }
+
       setSecurity(sec);
       if (sec.isAuthorizedAdminAal2) {
         const data = await api.fetchDashboardBundle();
+        if (requestEpoch !== authEpochRef.current) return;
         setBundle(data);
       } else {
         const policyState = await api.fetchPolicyStatus().catch(() => null);
-        setBundle((prev) => ({ ...prev, policyState }));
+        if (requestEpoch !== authEpochRef.current) return;
+        setBundle({
+          policyState,
+          releases: [],
+          announcements: [],
+          featureFlags: [],
+          feedback: [],
+          auditLog: [],
+        });
       }
     } catch (err) {
+      if (requestEpoch !== authEpochRef.current) return;
+      setSecurity(EMPTY_SECURITY);
+      currentUserIdRef.current = null;
+      setBundle((prev) => ({
+        policyState: prev.policyState,
+        releases: [],
+        announcements: [],
+        featureFlags: [],
+        feedback: [],
+        auditLog: [],
+      }));
       setLoadError(err instanceof Error ? err.message : "Failed connecting to Supabase Control Center.");
     } finally {
-      setLoading(false);
+      if (requestEpoch === authEpochRef.current) {
+        hasLoadedOnceRef.current = true;
+        setLoading(false);
+      }
     }
   }, [api]);
 
   useEffect(() => {
     void refreshAll();
-  }, [refreshAll]);
+  }, [refreshAll, authRefreshSignal]);
+
+  useEffect(() => {
+    if (!api.subscribeAuthState) return;
+    return api.subscribeAuthState((event, userId) => {
+      if (!userId || event === "SIGNED_OUT") {
+        clearProtectedWorkspace(
+          event !== "INITIAL_SESSION" ? "Session expired or signed out. Please authenticate again." : null,
+        );
+        return;
+      }
+
+      const accountSwitched = currentUserIdRef.current !== null && currentUserIdRef.current !== userId;
+      if (accountSwitched) {
+        clearProtectedWorkspace("Administrator account changed. Refreshing workspace...");
+      }
+      if (event === "TOKEN_REFRESHED" || event === "USER_UPDATED" || event === "SIGNED_IN" || accountSwitched) {
+        setAuthRefreshSignal((prev) => prev + 1);
+      }
+    });
+  }, [api, clearProtectedWorkspace]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible" && currentUserIdRef.current !== null) {
+        setAuthRefreshSignal((prev) => prev + 1);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
 
   const navItems: Array<{ id: TabId; label: string; icon: React.ReactNode }> = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard size={17} /> },
@@ -110,7 +203,7 @@ export const App: React.FC<AppProps> = ({ api = defaultControlCenterApi }) => {
           <div>
             <strong>Private Vault</strong>
             <div className="muted" style={{ fontSize: "0.75rem" }}>
-              V2.1.0 Control Center
+              V2.1.1 Control Center
             </div>
           </div>
         </div>
@@ -147,7 +240,7 @@ export const App: React.FC<AppProps> = ({ api = defaultControlCenterApi }) => {
             <div>
               <strong>Operational Metadata Console</strong>
               <div className="muted" style={{ fontSize: "0.78rem" }}>
-                Public GitHub Pages shell · Server authorization via Supabase RLS &amp; AAL2 MFA
+                Static HTTPS console · Server authorization via Supabase RLS &amp; AAL2 MFA
               </div>
             </div>
           </div>

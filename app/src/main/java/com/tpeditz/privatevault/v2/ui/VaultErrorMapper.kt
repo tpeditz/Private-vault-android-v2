@@ -196,6 +196,33 @@ object VaultErrorMapper {
         }
     }
 
+    fun mapGoogleSignInError(throwable: Throwable?): String {
+        if (throwable is CancellationException ||
+            throwable is kotlinx.coroutines.CancellationException
+        ) {
+            return "Google sign-in was cancelled."
+        }
+        val className = throwable?.javaClass?.simpleName.orEmpty()
+        if (className == "GetCredentialCancellationException") {
+            return "Google sign-in was cancelled."
+        }
+        if (className == "NoCredentialException") {
+            return "No Google account found on this device. Add a Google account in Android Settings and try again."
+        }
+        if (throwable is UnknownHostException || throwable is SocketTimeoutException || throwable is IOException) {
+            return "Check your internet connection and try again."
+        }
+        return when (throwable?.message) {
+            "Google sign-in was cancelled.",
+            "No Google account found on this device. Add a Google account in Android Settings and try again.",
+            "Google Play Services is unavailable on this device.",
+            "Google Drive backup is not enabled in this build.",
+            "Google sign-in returned no account email.",
+            "Unsupported Google sign-in response. Try again." -> throwable.message!!
+            else -> "Couldn't connect to Google Drive. Please try again."
+        }
+    }
+
     fun mapCloudError(throwable: Throwable?, httpCode: Int? = null): String {
         if (httpCode == 401 || httpCode == 403) {
             return "Reconnect your Google account to continue."

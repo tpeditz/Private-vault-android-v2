@@ -32,6 +32,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -349,8 +350,22 @@ fun OtaUpdatesScreen(
                                     Text(state.title, fontWeight = FontWeight.Bold)
                                 }
                                 Text(state.detail, style = MaterialTheme.typography.bodySmall)
-                                OutlinedButton(onClick = onCheckForUpdates, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Re-check Policy")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = onCheckForUpdates,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Re-check Policy")
+                                    }
+                                    TextButton(
+                                        onClick = onCancelDownload,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Discard Update")
+                                    }
                                 }
                             }
                         }

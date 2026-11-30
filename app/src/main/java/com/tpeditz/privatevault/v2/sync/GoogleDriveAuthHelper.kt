@@ -22,6 +22,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.tpeditz.privatevault.v2.BuildConfig
 import com.tpeditz.privatevault.v2.security.SafeVaultLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -81,11 +82,13 @@ object GoogleDriveAuthHelper {
         } catch (_: NoCredentialException) {
             Result.failure(Exception("No Google account found on this device. Add a Google account in Android Settings and try again."))
         } catch (e: GetCredentialException) {
-            SafeVaultLogger.w("GoogleAuth", "Credential Manager sign-in unavailable: ${e.type}")
-            Result.failure(Exception("Could not sign in with Google right now. Check your connection and try again."))
+            SafeVaultLogger.w("GoogleAuth", "Credential Manager sign-in unavailable", e)
+            Result.failure(Exception("Couldn't connect to Google Drive. Please try again."))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             SafeVaultLogger.w("GoogleAuth", "Unexpected Credential Manager failure", e)
-            Result.failure(Exception("Could not connect to Google. Try again later."))
+            Result.failure(Exception("Couldn't connect to Google Drive. Please try again."))
         }
     }
 
@@ -123,6 +126,8 @@ object GoogleDriveAuthHelper {
                 else -> "Could not verify Google Drive authorization. Reconnect your Google account and try again."
             }
             DriveAuthState.Failed(message, requiresReconnect = e.statusCode != 7)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             SafeVaultLogger.w("GoogleAuth", "AuthorizationClient failed", e)
             DriveAuthState.Failed("Check your internet connection or reconnect your Google account.")
@@ -155,8 +160,12 @@ object GoogleDriveAuthHelper {
     }
 
     suspend fun signOut(context: Context): Unit = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Best-effort credential cache clear during sign-out.
         }
     }
 }

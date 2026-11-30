@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { getLocalTimezoneLabel, resolveScheduledTimestampInput, toLocalInputValue } from "../lib/dateTime";
 import {
   validateReleaseDraftInput,
   type ReleaseChannel,
@@ -19,15 +20,33 @@ interface ReleasesViewProps {
     action: "publish" | "pause" | "resume" | "withdraw" | "update_rollout";
     priority?: ReleasePriority;
     rolloutPercent?: number;
+    availableFrom?: string;
+    availableUntil?: string | null;
   }) => Promise<void>;
 }
 
-function toLocalInputValue(iso: string | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export function suggestNextReleaseDefaults(releases: ReleaseRecord[]): {
+  highestVersionCode: number | null;
+  suggestedVersionCode: string;
+  versionNamePlaceholder: string;
+  versionCodePlaceholder: string;
+} {
+  if (releases.length === 0) {
+    return {
+      highestVersionCode: null,
+      suggestedVersionCode: "",
+      versionNamePlaceholder: "e.g. 2.1.1",
+      versionCodePlaceholder: "e.g. 7",
+    };
+  }
+  const highestVersionCode = Math.max(...releases.map((r) => r.version_code));
+  const nextCode = String(highestVersionCode + 1);
+  return {
+    highestVersionCode,
+    suggestedVersionCode: nextCode,
+    versionNamePlaceholder: "Enter release version (e.g. 2.1.2)",
+    versionCodePlaceholder: nextCode,
+  };
 }
 
 export const ReleasesView: React.FC<ReleasesViewProps> = ({
@@ -38,18 +57,25 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
   onDeleteDraft,
   onServerTransition,
 }) => {
+  const defaults = useMemo(() => suggestNextReleaseDefaults(releases), [releases]);
+  const localTimezoneLabel = useMemo(() => getLocalTimezoneLabel(), []);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [versionName, setVersionName] = useState("2.1.0");
-  const [versionCode, setVersionCode] = useState("6");
+  const [versionCodeEdited, setVersionCodeEdited] = useState(false);
+  const [versionName, setVersionName] = useState("");
+  const [versionCode, setVersionCode] = useState(() => defaults.suggestedVersionCode);
   const [channel, setChannel] = useState<ReleaseChannel>("stable");
   const [priority, setPriority] = useState<ReleasePriority>("recommended");
   const [rolloutPercent, setRolloutPercent] = useState("10");
   const [releaseNotes, setReleaseNotes] = useState("");
   const [availableFrom, setAvailableFrom] = useState(() => toLocalInputValue(new Date().toISOString()));
   const [availableUntil, setAvailableUntil] = useState("");
+  const [originalAvailableFrom, setOriginalAvailableFrom] = useState<string | null>(null);
+  const [originalAvailableUntil, setOriginalAvailableUntil] = useState<string | null>(null);
   const [previewRelease, setPreviewRelease] = useState<ReleaseRecord | null>(null);
   const [rolloutEditTarget, setRolloutEditTarget] = useState<ReleaseRecord | null>(null);
   const [rolloutEditValue, setRolloutEditValue] = useState("100");
+  const [endDateAction, setEndDateAction] = useState<"keep" | "set" | "clear">("keep");
+  const [endDateEditValue, setEndDateEditValue] = useState("");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,20 +88,30 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
     run: () => Promise<void>;
   } | null>(null);
 
+  useEffect(() => {
+    if (!editingId && !versionCodeEdited) {
+      setVersionCode(defaults.suggestedVersionCode);
+    }
+  }, [defaults.suggestedVersionCode, editingId, versionCodeEdited]);
+
   const resetForm = () => {
     setEditingId(null);
-    setVersionName("2.1.0");
-    setVersionCode("6");
+    setVersionCodeEdited(false);
+    setVersionName("");
+    setVersionCode(defaults.suggestedVersionCode);
     setChannel("stable");
     setPriority("recommended");
     setRolloutPercent("10");
     setReleaseNotes("");
     setAvailableFrom(toLocalInputValue(new Date().toISOString()));
     setAvailableUntil("");
+    setOriginalAvailableFrom(null);
+    setOriginalAvailableUntil(null);
   };
 
   const loadDraftIntoForm = (rel: ReleaseRecord) => {
     setEditingId(rel.id);
+    setVersionCodeEdited(true);
     setVersionName(rel.version_name);
     setVersionCode(String(rel.version_code));
     setChannel(rel.channel);
@@ -84,6 +120,8 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
     setReleaseNotes(rel.release_notes);
     setAvailableFrom(toLocalInputValue(rel.available_from));
     setAvailableUntil(toLocalInputValue(rel.available_until));
+    setOriginalAvailableFrom(rel.available_from ?? null);
+    setOriginalAvailableUntil(rel.available_until ?? null);
     setErrorMsg(null);
     setSuccessMsg(null);
   };
@@ -92,6 +130,26 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
+    const resolvedFrom = resolveScheduledTimestampInput({
+      rawInput: availableFrom,
+      originalIso: editingId ? originalAvailableFrom : null,
+      required: true,
+      fieldLabel: "Available From",
+    });
+    if (!resolvedFrom.ok) {
+      setErrorMsg(resolvedFrom.error);
+      return;
+    }
+    const resolvedUntil = resolveScheduledTimestampInput({
+      rawInput: availableUntil,
+      originalIso: editingId ? originalAvailableUntil : null,
+      required: false,
+      fieldLabel: "Available Until",
+    });
+    if (!resolvedUntil.ok) {
+      setErrorMsg(resolvedUntil.error);
+      return;
+    }
     const input: ReleaseDraftInput = {
       version_name: versionName.trim(),
       version_code: Number(versionCode),
@@ -99,8 +157,8 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
       priority,
       rollout_percent: Number(rolloutPercent),
       release_notes: releaseNotes,
-      available_from: availableFrom ? new Date(availableFrom).toISOString() : new Date().toISOString(),
-      available_until: availableUntil ? new Date(availableUntil).toISOString() : null,
+      available_from: resolvedFrom.isoUtc as string,
+      available_until: resolvedUntil.isoUtc,
     };
     const validationErr = validateReleaseDraftInput(input);
     if (validationErr) {
@@ -182,18 +240,24 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
                 id="rel-version-name"
                 value={versionName}
                 onChange={(e) => setVersionName(e.target.value)}
-                placeholder="2.1.0"
+                placeholder={defaults.versionNamePlaceholder}
                 required
               />
             </div>
             <div className="field">
-              <label htmlFor="rel-version-code">Version Code (Monotonic)</label>
+              <label htmlFor="rel-version-code">
+                Version Code (Monotonic{defaults.highestVersionCode !== null ? ` · Latest: ${defaults.highestVersionCode}` : ""})
+              </label>
               <input
                 id="rel-version-code"
                 type="number"
                 min={1}
                 value={versionCode}
-                onChange={(e) => setVersionCode(e.target.value)}
+                onChange={(e) => {
+                  setVersionCodeEdited(true);
+                  setVersionCode(e.target.value);
+                }}
+                placeholder={defaults.versionCodePlaceholder}
                 required
               />
             </div>
@@ -225,7 +289,7 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
               />
             </div>
             <div className="field">
-              <label htmlFor="rel-from">Available From</label>
+              <label htmlFor="rel-from">Available From ({localTimezoneLabel})</label>
               <input
                 id="rel-from"
                 type="datetime-local"
@@ -234,7 +298,7 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
               />
             </div>
             <div className="field">
-              <label htmlFor="rel-until">Available Until (Optional)</label>
+              <label htmlFor="rel-until">Available Until (Optional · {localTimezoneLabel})</label>
               <input
                 id="rel-until"
                 type="datetime-local"
@@ -380,45 +444,47 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
                             onClick={() => {
                               setRolloutEditTarget(rel);
                               setRolloutEditValue(String(rel.rollout_percent));
+                              setEndDateAction("keep");
+                              setEndDateEditValue(toLocalInputValue(rel.available_until));
                             }}
                           >
                             Rollout %
                           </button>
                         )}
                         {rel.state === "published" && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn"
-                              disabled={!releaseControlEnabled || busy}
-                              onClick={() =>
-                                setPendingConfirm({
-                                  title: `Pause v${rel.version_name}?`,
-                                  description: "Stops new update offers once clients refresh policy.",
-                                  confirmLabel: "Pause Release",
-                                  run: () => onServerTransition({ releaseId: rel.id, action: "pause" }),
-                                })
-                              }
-                            >
-                              Pause
-                            </button>
-                            <button
-                              type="button"
-                              className="btn danger"
-                              disabled={!releaseControlEnabled || busy}
-                              onClick={() =>
-                                setPendingConfirm({
-                                  title: `Withdraw v${rel.version_name}?`,
-                                  description: "Withdraws this release from OTA distribution.",
-                                  confirmLabel: "Withdraw",
-                                  destructive: true,
-                                  run: () => onServerTransition({ releaseId: rel.id, action: "withdraw" }),
-                                })
-                              }
-                            >
-                              Withdraw
-                            </button>
-                          </>
+                          <button
+                            type="button"
+                            className="btn"
+                            disabled={!releaseControlEnabled || busy}
+                            onClick={() =>
+                              setPendingConfirm({
+                                title: `Pause v${rel.version_name}?`,
+                                description: "Stops new update offers once clients refresh policy.",
+                                confirmLabel: "Pause Release",
+                                run: () => onServerTransition({ releaseId: rel.id, action: "pause" }),
+                              })
+                            }
+                          >
+                            Pause
+                          </button>
+                        )}
+                        {(rel.state === "published" || rel.state === "paused") && (
+                          <button
+                            type="button"
+                            className="btn danger"
+                            disabled={!releaseControlEnabled || busy}
+                            onClick={() =>
+                              setPendingConfirm({
+                                title: `Withdraw v${rel.version_name}?`,
+                                description: "Withdraws this release from OTA distribution.",
+                                confirmLabel: "Withdraw",
+                                destructive: true,
+                                run: () => onServerTransition({ releaseId: rel.id, action: "withdraw" }),
+                              })
+                            }
+                          >
+                            Withdraw
+                          </button>
                         )}
                       </div>
                     </td>
@@ -476,8 +542,40 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
                 onChange={(e) => setRolloutEditValue(e.target.value)}
               />
             </div>
+            <div className="field" style={{ marginBottom: 16 }}>
+              <label htmlFor="end-date-action-select">End Date (available_until)</label>
+              <select
+                id="end-date-action-select"
+                value={endDateAction}
+                onChange={(e) => setEndDateAction(e.target.value as "keep" | "set" | "clear")}
+              >
+                <option value="keep">Keep existing end date</option>
+                <option value="set">Set new end date</option>
+                <option value="clear">Clear end date (no expiration)</option>
+              </select>
+              {endDateAction === "set" && (
+                <div style={{ marginTop: 8 }}>
+                  <input
+                    id="end-date-edit-input"
+                    aria-label="New End Date"
+                    type="datetime-local"
+                    value={endDateEditValue}
+                    onChange={(e) => setEndDateEditValue(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+            {errorMsg && <div className="notice error" style={{ marginBottom: 12 }}>{errorMsg}</div>}
             <div className="row-actions" style={{ justifyContent: "flex-end" }}>
-              <button type="button" className="btn" disabled={busy} onClick={() => setRolloutEditTarget(null)}>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy}
+                onClick={() => {
+                  setErrorMsg(null);
+                  setRolloutEditTarget(null);
+                }}
+              >
                 Cancel
               </button>
               <button
@@ -485,10 +583,31 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
                 className="btn primary"
                 disabled={busy}
                 onClick={async () => {
-                  const pct = Number(rolloutEditValue);
+                  const trimmed = rolloutEditValue.trim();
+                  const pct = trimmed === "" ? Number.NaN : Number(trimmed);
                   if (!Number.isInteger(pct) || pct < 0 || pct > 100) {
                     setErrorMsg("Rollout percentage must be an integer between 0 and 100.");
                     return;
+                  }
+                  let nextAvailableUntil: string | null | undefined = undefined;
+                  if (endDateAction === "clear") {
+                    nextAvailableUntil = null;
+                  } else if (endDateAction === "set") {
+                    const parsedEnd = resolveScheduledTimestampInput({
+                      rawInput: endDateEditValue,
+                      originalIso: rolloutEditTarget.available_until,
+                      required: true,
+                      fieldLabel: "End Date",
+                    });
+                    if (!parsedEnd.ok || !parsedEnd.isoUtc) {
+                      setErrorMsg(parsedEnd.ok ? "End Date is required." : parsedEnd.error);
+                      return;
+                    }
+                    if (new Date(parsedEnd.isoUtc) <= new Date(rolloutEditTarget.available_from)) {
+                      setErrorMsg("End date must be after release available_from time.");
+                      return;
+                    }
+                    nextAvailableUntil = parsedEnd.isoUtc;
                   }
                   setBusy(true);
                   setErrorMsg(null);
@@ -497,6 +616,7 @@ export const ReleasesView: React.FC<ReleasesViewProps> = ({
                       releaseId: rolloutEditTarget.id,
                       action: "update_rollout",
                       rolloutPercent: pct,
+                      ...(nextAvailableUntil !== undefined ? { availableUntil: nextAvailableUntil } : {}),
                     });
                     setRolloutEditTarget(null);
                     setSuccessMsg("Saved successfully.");

@@ -83,11 +83,15 @@ class CryptoEngineTest {
     fun testWrappedEnvelopeRoundtripSlot0() {
         val kek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
         val dek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
+        val nonce = CryptoEngine.generateNonce()
+        val params = CryptoEngine.KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
 
         val wrapped = CryptoEngine.wrapEnvelope(
             dek = dek,
             kek = kek,
             slotId = 0,
+            nonce = nonce,
+            kdfParams = params,
             slotRoleFlag = CryptoEngine.SLOT_ROLE_ACTIVE,
             decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED
         )
@@ -98,20 +102,35 @@ class CryptoEngineTest {
         val unwrappedDek = CryptoEngine.unwrapEnvelope(
             wrappedEnvelopeCiphertext = wrapped,
             kek = kek,
-            slotId = 0
+            slotId = 0,
+            nonce = nonce,
+            kdfParams = params
         )
         assertArrayEquals(dek, unwrappedDek)
+
+        val packaged = CryptoEngine.wrapEnvelopeWithMetadata(
+            dek = dek,
+            kek = kek,
+            slotId = 0,
+            kdfParams = params
+        )
+        assertEquals(CryptoEngine.NONCE_BYTES, packaged.nonce.size)
+        assertArrayEquals(dek, CryptoEngine.unwrapEnvelope(packaged, kek, slotId = 0))
     }
 
     @Test
     fun testWrappedEnvelopeRoundtripSlot1Decoy() {
         val kek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
         val decoyDek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
+        val nonce = CryptoEngine.generateNonce()
+        val params = CryptoEngine.KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
 
         val wrapped = CryptoEngine.wrapEnvelope(
             dek = decoyDek,
             kek = kek,
             slotId = 1,
+            nonce = nonce,
+            kdfParams = params,
             slotRoleFlag = CryptoEngine.SLOT_ROLE_ACTIVE,
             decoyPolicyFlag = CryptoEngine.DECOY_POLICY_ENABLED
         )
@@ -121,7 +140,9 @@ class CryptoEngineTest {
         val unwrappedDecoyDek = CryptoEngine.unwrapEnvelope(
             wrappedEnvelopeCiphertext = wrapped,
             kek = kek,
-            slotId = 1
+            slotId = 1,
+            nonce = nonce,
+            kdfParams = params
         )
         assertArrayEquals(decoyDek, unwrappedDecoyDek)
     }
@@ -130,18 +151,22 @@ class CryptoEngineTest {
     fun testWrappedEnvelopeWrongSlotIdRejected() {
         val kek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
         val dek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
+        val nonce = CryptoEngine.generateNonce()
+        val params = CryptoEngine.KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
 
         val wrapped = CryptoEngine.wrapEnvelope(
             dek = dek,
             kek = kek,
             slotId = 0,
             slotRoleFlag = CryptoEngine.SLOT_ROLE_ACTIVE,
-            decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED
+            decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED,
+            nonce = nonce,
+            kdfParams = params
         )
 
         // Attempting to unwrap Slot 0 wrapped payload with Slot 1 AAD must fail authentication
         try {
-            CryptoEngine.unwrapEnvelope(wrapped, kek, slotId = 1)
+            CryptoEngine.unwrapEnvelope(wrapped, kek, slotId = 1, nonce = nonce, kdfParams = params)
             fail("Expected AEADBadTagException for slot mismatch")
         } catch (_: AEADBadTagException) {
             // Success
@@ -152,13 +177,17 @@ class CryptoEngineTest {
     fun testWrappedEnvelopeTamperDetection() {
         val kek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
         val dek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
+        val nonce = CryptoEngine.generateNonce()
+        val params = CryptoEngine.KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
 
         val wrapped = CryptoEngine.wrapEnvelope(
             dek = dek,
             kek = kek,
             slotId = 0,
             slotRoleFlag = CryptoEngine.SLOT_ROLE_ACTIVE,
-            decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED
+            decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED,
+            nonce = nonce,
+            kdfParams = params
         )
 
         // Tamper with one byte of the wrapped envelope ciphertext
@@ -166,7 +195,7 @@ class CryptoEngineTest {
         tampered[10] = (tampered[10].toInt() xor 0x5A).toByte()
 
         try {
-            CryptoEngine.unwrapEnvelope(tampered, kek, slotId = 0)
+            CryptoEngine.unwrapEnvelope(tampered, kek, slotId = 0, nonce = nonce, kdfParams = params)
             fail("Expected AEADBadTagException for tampered envelope")
         } catch (_: AEADBadTagException) {
             // Success
@@ -177,19 +206,33 @@ class CryptoEngineTest {
     fun testEncryptDecryptPayloadWithAad() {
         val dek = CryptoEngine.generateRandomBytes(CryptoEngine.DEK_BYTES)
         val plaintext = "TopSecretVaultRecordContent".toByteArray(StandardCharsets.UTF_8)
-        val aad = CryptoEngine.buildRecordAad(
+        val noteAad = CryptoEngine.buildRecordAadWithType(
+            vaultSlot = 0,
             recordId = "rec-1234",
             recordType = "NOTE",
-            schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION,
-            slotId = 0
+            schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION
         )
 
-        val (ciphertext, nonce) = CryptoEngine.encryptPayload(plaintext, dek, aad)
+        val (ciphertext, nonce) = CryptoEngine.encryptPayload(plaintext, dek, noteAad)
         assertEquals(CryptoEngine.NONCE_BYTES, nonce.size)
         assertTrue(ciphertext.size >= plaintext.size + CryptoEngine.GCM_TAG_BYTES)
 
-        val decrypted = CryptoEngine.decryptPayload(ciphertext, nonce, dek, aad)
+        val decrypted = CryptoEngine.decryptPayload(ciphertext, nonce, dek, noteAad)
         assertArrayEquals(plaintext, decrypted)
+
+        // Mismatched recordType in typed AAD must fail GCM tag authentication
+        val wrongTypeAad = CryptoEngine.buildRecordAadWithType(
+            vaultSlot = 0,
+            recordId = "rec-1234",
+            recordType = "CREDENTIAL",
+            schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION
+        )
+        try {
+            CryptoEngine.decryptPayload(ciphertext, nonce, dek, wrongTypeAad)
+            fail("Expected AEADBadTagException when recordType AAD differs")
+        } catch (_: AEADBadTagException) {
+            // Success
+        }
     }
 
     @Test

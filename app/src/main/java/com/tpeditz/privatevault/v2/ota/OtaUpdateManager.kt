@@ -281,7 +281,7 @@ class OtaUpdateManager(
                 _otaState.value = state
                 state
             } catch (e: java.io.IOException) {
-                SafeVaultLogger.w("OTA", "Network error during update check: ${e.message}")
+                SafeVaultLogger.w("OTA", "Network error during update check", e)
                 val state = OtaState.Error(
                     title = "Connection Error",
                     detail = "Could not connect to GitHub. Check your internet connection and try again."
@@ -289,10 +289,10 @@ class OtaUpdateManager(
                 _otaState.value = state
                 state
             } catch (e: Exception) {
-                SafeVaultLogger.w("OTA", "Check failed: ${e.message}")
+                SafeVaultLogger.w("OTA", "Check failed", e)
                 val state = OtaState.Error(
                     title = "Update Check Failed",
-                    detail = e.message ?: "Could not check for updates. Check your connection."
+                    detail = "Could not check for updates. Check your connection."
                 )
                 _otaState.value = state
                 state
@@ -427,54 +427,67 @@ class OtaUpdateManager(
                     }
 
                     if (!response.isSuccessful) {
+                        val code = response.code
                         response.close()
-                        throw IllegalArgumentException("HTTP download failed with code ${response.code}.")
+                        throw HttpStatusException(code)
                     }
                     finalResponse = response
                     break
                 }
 
                 val response = finalResponse ?: throw IllegalArgumentException("Too many redirects.")
-                val body = response.body ?: throw IllegalArgumentException("Response body is empty.")
-                val declaredLen = body.contentLength()
-                require(declaredLen <= MAX_APK_DOWNLOAD_BYTES) {
-                    "Update package exceeds maximum supported size limit."
-                }
-                val totalBytes = if (declaredLen > 0) declaredLen else manifest.sizeBytes
+                response.use { okResp ->
+                    val body = okResp.body ?: throw IllegalArgumentException("Response body is empty.")
+                    val declaredLen = body.contentLength()
+                    require(declaredLen <= MAX_APK_DOWNLOAD_BYTES) {
+                        "Update package exceeds maximum supported size limit."
+                    }
+                    val totalBytes = if (declaredLen > 0) declaredLen else manifest.sizeBytes
 
-                body.byteStream().use { input ->
-                    FileOutputStream(targetApk).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var bytesDownloaded = 0L
-                        var read: Int
-                        while (input.read(buffer).also { read = it } != -1) {
-                            if (isDownloadCancelled) {
-                                targetApk.delete()
-                                return@withContext
+                    body.byteStream().use { input ->
+                        FileOutputStream(targetApk).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var bytesDownloaded = 0L
+                            var read: Int
+                            while (input.read(buffer).also { read = it } != -1) {
+                                if (isDownloadCancelled) {
+                                    targetApk.delete()
+                                    _otaState.value = OtaState.Idle
+                                    return@withContext
+                                }
+                                bytesDownloaded += read.toLong()
+                                require(bytesDownloaded <= MAX_APK_DOWNLOAD_BYTES) {
+                                    "Update package exceeded maximum size limit during download."
+                                }
+                                output.write(buffer, 0, read)
+                                if (!isDownloadCancelled) {
+                                    _otaState.value = OtaState.Downloading(manifest, bytesDownloaded, totalBytes)
+                                }
                             }
-                            bytesDownloaded += read.toLong()
-                            require(bytesDownloaded <= MAX_APK_DOWNLOAD_BYTES) {
-                                "Update package exceeded maximum size limit during download."
-                            }
-                            output.write(buffer, 0, read)
-                            _otaState.value = OtaState.Downloading(manifest, bytesDownloaded, totalBytes)
+                            output.flush()
+                            output.fd.sync()
                         }
-                        output.flush()
-                        output.fd.sync()
                     }
                 }
 
+                if (isDownloadCancelled) {
+                    store.clear()
+                    _otaState.value = OtaState.Idle
+                    return@withContext
+                }
                 _otaState.value = OtaState.Verifying(manifest)
                 val certSha256 = verifyCandidateApkFile(targetApk, manifest)
 
                 if (isDownloadCancelled) {
                     store.clear()
+                    _otaState.value = OtaState.Idle
                     return@withContext
                 }
                 // Commit metadata only after cryptographic verification succeeds.
                 store.save(manifest)
                 if (isDownloadCancelled) {
                     store.clear()
+                    _otaState.value = OtaState.Idle
                     return@withContext
                 }
                 _otaState.value = pendingInstallState(manifest, targetApk, certSha256, canRequestPackageInstallsProvider())
@@ -482,9 +495,24 @@ class OtaUpdateManager(
                 store.clear()
                 _otaState.value = OtaState.Idle
                 throw e
+            } catch (e: HttpStatusException) {
+                store.clear()
+                if (isDownloadCancelled) {
+                    _otaState.value = OtaState.Idle
+                    return@withContext
+                }
+                SafeVaultLogger.w("OTA", "HTTP ${e.code} while downloading update")
+                _otaState.value = OtaState.Error(
+                    title = "Download Failed",
+                    detail = "Server returned status ${e.code}. Please try again later.",
+                    recoverableManifest = manifest
+                )
             } catch (e: java.io.IOException) {
                 store.clear()
-                if (isDownloadCancelled) return@withContext
+                if (isDownloadCancelled) {
+                    _otaState.value = OtaState.Idle
+                    return@withContext
+                }
                 SafeVaultLogger.e("OTA", "Download/verify I/O error", e)
                 _otaState.value = OtaState.Error(
                     title = "Download Interrupted",
@@ -493,7 +521,10 @@ class OtaUpdateManager(
                 )
             } catch (e: Exception) {
                 store.clear()
-                if (isDownloadCancelled) return@withContext
+                if (isDownloadCancelled) {
+                    _otaState.value = OtaState.Idle
+                    return@withContext
+                }
                 SafeVaultLogger.e("OTA", "Download/verify error", e)
                 val friendlyDetail = when {
                     e is IllegalArgumentException && e.message?.contains("APK") == true ->
@@ -530,6 +561,10 @@ class OtaUpdateManager(
                 if (saved == null) {
                     if (!current.isPendingInstallation) {
                         store.clear() // clean up any interrupted, unverified download
+                        if (current is OtaState.PolicyDeferred) {
+                            _otaState.value = OtaState.Idle
+                            return@withLock OtaState.Idle
+                        }
                         return@withLock current
                     }
                     manifest = current.pendingManifest
@@ -603,7 +638,7 @@ class OtaUpdateManager(
                 operationMutex.unlock()
             }
         } else if (_otaState.value.isPendingInstallation || _otaState.value is OtaState.Downloading ||
-            _otaState.value is OtaState.Verifying) {
+            _otaState.value is OtaState.Verifying || _otaState.value is OtaState.PolicyDeferred) {
             _otaState.value = OtaState.Idle
         }
     }

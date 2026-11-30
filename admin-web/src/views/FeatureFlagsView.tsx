@@ -26,6 +26,12 @@ export const FeatureFlagsView: React.FC<FeatureFlagsViewProps> = ({ flags, onUpd
     const f = flags.find((x) => x.flag_key === "update_check_interval_hours");
     return String(f?.integer_value ?? 12);
   });
+  React.useEffect(() => {
+    const f = flags.find((x) => x.flag_key === "update_check_interval_hours");
+    if (f?.integer_value !== undefined && f?.integer_value !== null) {
+      setIntervalDraft(String(f.integer_value));
+    }
+  }, [flags]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

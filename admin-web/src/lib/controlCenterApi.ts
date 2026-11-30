@@ -52,6 +52,7 @@ export interface ControlCenterApi {
   updateFeedbackStatus(id: string, status: FeedbackStatus): Promise<void>;
   deleteFeedback(id: string): Promise<void>;
   isReleaseControlEnabled(): boolean;
+  subscribeAuthState?(onChange: (event: string, userId: string | null) => void): () => void;
 }
 
 function toFriendlyError(rawMessage: string | undefined, fallback: string): string {
@@ -99,18 +100,38 @@ export class SupabaseControlCenterApi implements ControlCenterApi {
       };
     }
 
+    const { data: userData, error: userErr } = await client.auth.getUser();
+    if (userErr) throw new Error(userErr.message);
+    if (!userData?.user) {
+      return {
+        authenticated: false,
+        userId: null,
+        email: null,
+        currentLevel: null,
+        nextLevel: null,
+        hasVerifiedTotpFactor: false,
+        verifiedTotpFactorId: null,
+        adminRole: null,
+        isAuthorizedAdminAal2: false,
+        sessionExpiresAtEpochSec: null,
+      };
+    }
+    const verifiedUser = userData.user;
+
     const { data: aalData, error: aalErr } = await client.auth.mfa.getAuthenticatorAssuranceLevel();
     if (aalErr) throw new Error(aalErr.message);
 
-    const { data: factorsData } = await client.auth.mfa.listFactors();
+    const { data: factorsData, error: factorsErr } = await client.auth.mfa.listFactors();
+    if (factorsErr) throw new Error(factorsErr.message);
     const verifiedTotp = factorsData?.totp?.find((f) => f.status === "verified") ?? null;
 
-    const { data: roleRow } = await client
+    const { data: roleRow, error: roleErr } = await client
       .from("admin_roles")
       .select("user_id, role, active, created_at")
-      .eq("user_id", session.user.id)
+      .eq("user_id", verifiedUser.id)
       .eq("active", true)
       .maybeSingle();
+    if (roleErr) throw new Error(roleErr.message);
 
     const adminRole = (roleRow as AdminRoleRecord | null) ?? null;
     const currentLevel = (aalData.currentLevel as "aal1" | "aal2" | null) ?? null;
@@ -118,8 +139,8 @@ export class SupabaseControlCenterApi implements ControlCenterApi {
 
     return {
       authenticated: true,
-      userId: session.user.id,
-      email: session.user.email ?? null,
+      userId: verifiedUser.id,
+      email: verifiedUser.email ?? null,
       currentLevel,
       nextLevel,
       hasVerifiedTotpFactor: Boolean(verifiedTotp),
@@ -147,9 +168,16 @@ export class SupabaseControlCenterApi implements ControlCenterApi {
 
   async enrollTotp(): Promise<{ factorId: string; uri: string; secret: string }> {
     const client = getSupabaseClient();
+    const { data: existingFactors } = await client.auth.mfa.listFactors();
+    const unverifiedTotp = existingFactors?.totp?.filter((f) => f.status !== "verified") ?? [];
+    for (const stale of unverifiedTotp) {
+      await client.auth.mfa.unenroll({ factorId: stale.id }).catch(() => undefined);
+    }
+
+    const suffix = Date.now().toString(36);
     const { data, error } = await client.auth.mfa.enroll({
       factorType: "totp",
-      friendlyName: `PrivateVault-Admin-${new Date().toISOString().slice(0, 10)}`,
+      friendlyName: `PrivateVault-Admin-${new Date().toISOString().slice(0, 10)}-${suffix}`,
     });
     if (error || !data) throw new Error(error?.message ?? "Could not start MFA enrollment.");
     return {
@@ -288,6 +316,7 @@ export class SupabaseControlCenterApi implements ControlCenterApi {
         rollout_percent: params.rolloutPercent,
         available_from: params.availableFrom,
         available_until: params.availableUntil,
+        clear_available_until: params.availableUntil === null,
       }),
     });
     const json = (await resp.json().catch(() => ({}))) as { release?: ReleaseRecord; error?: string };
@@ -355,16 +384,30 @@ export class SupabaseControlCenterApi implements ControlCenterApi {
     if (error) throw new Error(error.message);
   }
 
+  subscribeAuthState(onChange: (event: string, userId: string | null) => void): () => void {
+    const client = getSupabaseClient();
+    const { data } = client.auth.onAuthStateChange((event, session) => {
+      // Defer consumer reaction outside Supabase's synchronous auth-callback lock per SDK guidance.
+      const nextUserId = session?.user?.id ?? null;
+      queueMicrotask(() => {
+        onChange(event, nextUserId);
+      });
+    });
+    return () => {
+      data.subscription.unsubscribe();
+    };
+  }
+
   async updateFeedbackStatus(id: string, status: FeedbackStatus): Promise<void> {
     const client = getSupabaseClient();
     const { error } = await client.from("feedback").update({ status }).eq("id", id);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(toFriendlyError(error.message, "Failed to update feedback status."));
   }
 
   async deleteFeedback(id: string): Promise<void> {
     const client = getSupabaseClient();
     const { error } = await client.from("feedback").delete().eq("id", id);
-    if (error) throw new Error(error.message);
+    if (error) throw new Error(toFriendlyError(error.message, "Failed to delete feedback item."));
   }
 }
 

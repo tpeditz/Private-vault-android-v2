@@ -102,7 +102,7 @@ class ShareToVaultAndScreensAndroidTest {
                     onSetCloudWifiOnly = {},
                     onQuerySnapshots = { cb -> cb(emptyList(), null) },
                     onDownloadSnapshot = {},
-                    onDeleteSnapshot = {},
+                    onDeleteSnapshot = { _, _ -> },
                     onBack = {}
                 )
             }

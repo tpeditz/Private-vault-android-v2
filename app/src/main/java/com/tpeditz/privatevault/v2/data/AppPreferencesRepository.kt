@@ -28,9 +28,25 @@ enum class CloudBackupFrequency {
 
 internal val Context.dataStore by preferencesDataStore(name = "private_vault_prefs")
 
-class AppPreferencesRepository(private val context: Context) {
+data class UnlockLockoutSnapshot(
+    val failedAttemptCount: Int = 0,
+    val lockoutDurationMs: Long = 0L,
+    val lockoutStartedElapsedMs: Long = 0L,
+    val lockoutStartedWallMs: Long = 0L,
+    val lockoutUntilElapsedMs: Long = 0L,
+    val lockoutUntilWallMs: Long = 0L
+)
+
+interface UnlockLockoutStore {
+    suspend fun readLockoutSnapshot(): UnlockLockoutSnapshot
+    suspend fun writeLockoutSnapshot(snapshot: UnlockLockoutSnapshot)
+    suspend fun clearLockoutSnapshot()
+}
+
+class AppPreferencesRepository(private val context: Context) : UnlockLockoutStore {
 
     companion object {
+        const val MAX_UNLOCK_LOCKOUT_MS = 60_000L
         val KEY_THEME = stringPreferencesKey("theme")
         val KEY_AUTO_LOCK_TIMEOUT = intPreferencesKey("auto_lock_timeout_seconds")
         val KEY_LOCK_ON_SCREEN_OFF = booleanPreferencesKey("lock_on_screen_off")
@@ -54,6 +70,12 @@ class AppPreferencesRepository(private val context: Context) {
         val KEY_DISMISSED_ANNOUNCEMENT_IDS = stringSetPreferencesKey("dismissed_announcement_ids")
         val KEY_LAST_POLICY_SYNC = longPreferencesKey("last_policy_sync_epoch_ms")
         val KEY_EFFECTIVE_OTA_INTERVAL_HOURS = intPreferencesKey("effective_ota_interval_hours")
+        val KEY_UNLOCK_FAILED_ATTEMPTS = intPreferencesKey("unlock_failed_attempts")
+        val KEY_UNLOCK_LOCKOUT_DURATION_MS = longPreferencesKey("unlock_lockout_duration_ms")
+        val KEY_UNLOCK_LOCKOUT_STARTED_ELAPSED_MS = longPreferencesKey("unlock_lockout_started_elapsed_ms")
+        val KEY_UNLOCK_LOCKOUT_STARTED_WALL_MS = longPreferencesKey("unlock_lockout_started_wall_ms")
+        val KEY_UNLOCK_LOCKOUT_UNTIL_ELAPSED_MS = longPreferencesKey("unlock_lockout_until_elapsed_ms")
+        val KEY_UNLOCK_LOCKOUT_UNTIL_WALL_MS = longPreferencesKey("unlock_lockout_until_wall_ms")
     }
 
     val themePreference: Flow<ThemePreference> = context.dataStore.data.map { prefs ->
@@ -265,6 +287,41 @@ class AppPreferencesRepository(private val context: Context) {
     suspend fun setEffectiveOtaCheckIntervalHours(hours: Int) {
         context.dataStore.edit {
             it[KEY_EFFECTIVE_OTA_INTERVAL_HOURS] = AllowlistedFeatureFlags.clampIntervalHours(hours)
+        }
+    }
+
+    override suspend fun readLockoutSnapshot(): UnlockLockoutSnapshot {
+        val prefs = context.dataStore.data.first()
+        return UnlockLockoutSnapshot(
+            failedAttemptCount = (prefs[KEY_UNLOCK_FAILED_ATTEMPTS] ?: 0).coerceAtLeast(0),
+            lockoutDurationMs = (prefs[KEY_UNLOCK_LOCKOUT_DURATION_MS] ?: 0L)
+                .coerceIn(0L, MAX_UNLOCK_LOCKOUT_MS),
+            lockoutStartedElapsedMs = (prefs[KEY_UNLOCK_LOCKOUT_STARTED_ELAPSED_MS] ?: 0L).coerceAtLeast(0L),
+            lockoutStartedWallMs = (prefs[KEY_UNLOCK_LOCKOUT_STARTED_WALL_MS] ?: 0L).coerceAtLeast(0L),
+            lockoutUntilElapsedMs = (prefs[KEY_UNLOCK_LOCKOUT_UNTIL_ELAPSED_MS] ?: 0L).coerceAtLeast(0L),
+            lockoutUntilWallMs = (prefs[KEY_UNLOCK_LOCKOUT_UNTIL_WALL_MS] ?: 0L).coerceAtLeast(0L)
+        )
+    }
+
+    override suspend fun writeLockoutSnapshot(snapshot: UnlockLockoutSnapshot) {
+        context.dataStore.edit { prefs ->
+            prefs[KEY_UNLOCK_FAILED_ATTEMPTS] = snapshot.failedAttemptCount.coerceAtLeast(0)
+            prefs[KEY_UNLOCK_LOCKOUT_DURATION_MS] = snapshot.lockoutDurationMs.coerceIn(0L, MAX_UNLOCK_LOCKOUT_MS)
+            prefs[KEY_UNLOCK_LOCKOUT_STARTED_ELAPSED_MS] = snapshot.lockoutStartedElapsedMs.coerceAtLeast(0L)
+            prefs[KEY_UNLOCK_LOCKOUT_STARTED_WALL_MS] = snapshot.lockoutStartedWallMs.coerceAtLeast(0L)
+            prefs[KEY_UNLOCK_LOCKOUT_UNTIL_ELAPSED_MS] = snapshot.lockoutUntilElapsedMs.coerceAtLeast(0L)
+            prefs[KEY_UNLOCK_LOCKOUT_UNTIL_WALL_MS] = snapshot.lockoutUntilWallMs.coerceAtLeast(0L)
+        }
+    }
+
+    override suspend fun clearLockoutSnapshot() {
+        context.dataStore.edit { prefs ->
+            prefs.remove(KEY_UNLOCK_FAILED_ATTEMPTS)
+            prefs.remove(KEY_UNLOCK_LOCKOUT_DURATION_MS)
+            prefs.remove(KEY_UNLOCK_LOCKOUT_STARTED_ELAPSED_MS)
+            prefs.remove(KEY_UNLOCK_LOCKOUT_STARTED_WALL_MS)
+            prefs.remove(KEY_UNLOCK_LOCKOUT_UNTIL_ELAPSED_MS)
+            prefs.remove(KEY_UNLOCK_LOCKOUT_UNTIL_WALL_MS)
         }
     }
 

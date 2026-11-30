@@ -11,6 +11,7 @@ import androidx.work.WorkerParameters
 import com.tpeditz.privatevault.v2.PrivateVaultApplication
 import com.tpeditz.privatevault.v2.ota.OtaState
 import com.tpeditz.privatevault.v2.security.SafeVaultLogger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import java.util.concurrent.TimeUnit
 
@@ -35,26 +36,24 @@ class OtaCheckWorker(
                 return Result.success()
             }
 
-            val syncResult = app.otaUpdateManager.syncPolicySnapshot(forceRefresh = true)
-            val fresh = (syncResult as? PolicySyncResult.Fresh)?.snapshot
-            val intervalHours = app.preferencesRepository.effectiveOtaCheckIntervalHours.first()
-            val newInterval = fresh?.featureFlags?.updateCheckIntervalHours
-                ?.let { AllowlistedFeatureFlags.clampIntervalHours(it) }
-                ?: intervalHours
-            if (newInterval != intervalHours) {
-                app.preferencesRepository.setEffectiveOtaCheckIntervalHours(newInterval)
-                OtaPolicyScheduler.schedulePeriodicPolicyCheck(applicationContext, newInterval)
-            }
-
-            if (fresh == null || fresh.featureFlags.onlineMaintenance) {
-                return Result.success()
-            }
-
+            val previousInterval = app.preferencesRepository.effectiveOtaCheckIntervalHours.first()
             val otaResult = app.otaUpdateManager.checkForUpdates(isUserInitiated = false)
+            val synced = app.otaUpdateManager.currentCachedPolicySnapshot()
+            if (synced != null) {
+                val newInterval = AllowlistedFeatureFlags.clampIntervalHours(
+                    synced.featureFlags.updateCheckIntervalHours
+                )
+                if (newInterval != previousInterval) {
+                    app.preferencesRepository.setEffectiveOtaCheckIntervalHours(newInterval)
+                    OtaPolicyScheduler.schedulePeriodicPolicyCheck(applicationContext, newInterval)
+                }
+            }
             if (otaResult is OtaState.UpdateAvailable || otaResult is OtaState.UpToDate) {
                 app.preferencesRepository.setLastOtaCheckEpochMs(System.currentTimeMillis())
             }
             Result.success()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             SafeVaultLogger.e("OtaCheckWorker", "Background policy sync skipped", e)
             Result.retry()

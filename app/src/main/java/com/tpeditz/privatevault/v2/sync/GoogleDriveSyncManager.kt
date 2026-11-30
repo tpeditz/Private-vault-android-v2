@@ -195,7 +195,7 @@ class GoogleDriveSyncManager(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext SyncResult.Error(
-                        message = "Google Drive upload failed (HTTP ${response.code}): ${response.message}",
+                        message = mapHttpSyncMessage("upload backup", response.code, response.message),
                         httpCode = response.code
                     )
                 }
@@ -214,8 +214,10 @@ class GoogleDriveSyncManager(
 
                 SyncResult.Success(uploadedMetadata, "Cloud backup uploaded successfully.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            SyncResult.Error("Network error during cloud upload: ${e.message}", e)
+            SyncResult.Error("Network error during cloud upload. Check your connection and try again.", e)
         }
     }
 
@@ -235,7 +237,7 @@ class GoogleDriveSyncManager(
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext SyncResult.Error(
-                        message = "Google Drive download failed (HTTP ${response.code}): ${response.message}",
+                        message = mapHttpSyncMessage("download backup", response.code, response.message),
                         httpCode = response.code
                     )
                 }
@@ -243,8 +245,10 @@ class GoogleDriveSyncManager(
                     ?: return@withContext SyncResult.Error("Empty download response from Google Drive.")
                 SyncResult.Success(bytes, "Downloaded ${bytes.size} bytes.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            SyncResult.Error("Network error during cloud download: ${e.message}", e)
+            SyncResult.Error("Network error during cloud download. Check your connection and try again.", e)
         }
     }
 

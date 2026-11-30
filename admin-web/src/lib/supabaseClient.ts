@@ -16,11 +16,16 @@ let cachedClient: SupabaseClient | null = null;
 
 export function getSupabaseClient(): SupabaseClient {
   if (!cachedClient) {
+    const browserSessionStorage =
+      typeof window !== "undefined" && typeof window.sessionStorage !== "undefined"
+        ? window.sessionStorage
+        : undefined;
     cachedClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
       auth: {
         autoRefreshToken: true,
         persistSession: true,
         detectSessionInUrl: false,
+        storage: browserSessionStorage,
       },
     });
   }

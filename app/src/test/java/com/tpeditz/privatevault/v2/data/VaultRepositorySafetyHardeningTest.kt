@@ -24,13 +24,18 @@ class VaultRepositorySafetyHardeningTest {
         val mediaDir = File(filesDir, "media").apply { mkdirs() }
         val committedMedia = File(mediaDir, "keep-photo.pvmedia").apply { writeBytes(ByteArray(128) { 0x2A }) }
 
-        // Prepare a journal pointing to committedMedia as pending old cleanup
-        File(cacheDir, "vault_restore_journal.json").writeText(
-            """{"pendingOldFiles":["${committedMedia.absolutePath.replace("\\", "\\\\")}"]}"""
+        // Prepare a journal in the actual production recovery directory pointing to committedMedia
+        val journalDir = File(filesDir, "restore_recovery_journal").apply { mkdirs() }
+        val journalFile = File(journalDir, "restore_manifest.json")
+        journalFile.writeText(
+            """{"stagedPaths":[],"obsoletePaths":["${committedMedia.absolutePath.replace("\\", "\\\\")}"]}"""
         )
 
         val failingDao = object : VaultDao by InMemoryVaultDao() {
-            override suspend fun getRecordsForSlot(vaultSlot: Int): List<EncryptedRecordEntity> {
+            override suspend fun getAllMediaFileEntities(): List<EncryptedMediaFileEntity> {
+                throw IllegalStateException("Simulated SQLite read failure")
+            }
+            override suspend fun getAllDocumentFileEntities(): List<EncryptedDocumentFileEntity> {
                 throw IllegalStateException("Simulated SQLite read failure")
             }
         }
@@ -44,7 +49,7 @@ class VaultRepositorySafetyHardeningTest {
         assertTrue("Valid existing media must NOT be deleted when DB query fails", committedMedia.exists())
         assertTrue(
             "Recovery journal must remain intact for retry when recovery aborts",
-            File(cacheDir, "vault_restore_journal.json").exists()
+            journalFile.exists()
         )
     }
 

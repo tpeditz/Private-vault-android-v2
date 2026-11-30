@@ -83,7 +83,7 @@ fun CloudBackupScreen(
     onSetCloudWifiOnly: (Boolean) -> Unit,
     onQuerySnapshots: (onResult: (List<GoogleDriveSyncManager.CloudBackupMetadata>, String?) -> Unit) -> Unit,
     onDownloadSnapshot: (String) -> Unit,
-    onDeleteSnapshot: (String) -> Unit,
+    onDeleteSnapshot: (String, (Boolean) -> Unit) -> Unit,
     onBack: () -> Unit
 ) {
     val snapshots = remember { mutableStateListOf<GoogleDriveSyncManager.CloudBackupMetadata>() }
@@ -466,10 +466,16 @@ fun CloudBackupScreen(
                                     val sizeStr = formatFileSize(snap.sizeBytes)
                                     Text("$dateStr • $sizeStr", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                                 }
-                                IconButton(onClick = { onDownloadSnapshot(snap.fileId) }) {
+                                IconButton(
+                                    onClick = { onDownloadSnapshot(snap.fileId) },
+                                    enabled = !uiState.isLoading
+                                ) {
                                     Icon(Icons.Default.Download, contentDescription = "Restore backup", tint = MaterialTheme.colorScheme.primary)
                                 }
-                                IconButton(onClick = { pendingDeleteSnapshot = snap }) {
+                                IconButton(
+                                    onClick = { pendingDeleteSnapshot = snap },
+                                    enabled = !uiState.isLoading
+                                ) {
                                     Icon(Icons.Default.Delete, contentDescription = "Delete backup", tint = MaterialTheme.colorScheme.error)
                                 }
                             }
@@ -555,7 +561,12 @@ fun CloudBackupScreen(
                 Button(
                     onClick = {
                         pendingDeleteSnapshot = null
-                        onDeleteSnapshot(snap.fileId)
+                        onDeleteSnapshot(snap.fileId) { ok ->
+                            if (ok) {
+                                snapshots.removeAll { it.fileId == snap.fileId }
+                                refreshList()
+                            }
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {

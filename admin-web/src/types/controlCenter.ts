@@ -175,11 +175,17 @@ export function validateAnnouncementInput(input: AnnouncementInput): string | nu
   if (msgLen < 1 || msgLen > 2000) {
     return "Announcement message must be 1 to 2000 characters.";
   }
-  if (input.min_version_code !== null && input.min_version_code < 1) {
-    return "Minimum version code must be positive.";
+  if (
+    input.min_version_code !== null &&
+    (!Number.isInteger(input.min_version_code) || input.min_version_code < 1)
+  ) {
+    return "Minimum version code must be a positive integer.";
   }
-  if (input.max_version_code !== null && input.max_version_code < 1) {
-    return "Maximum version code must be positive.";
+  if (
+    input.max_version_code !== null &&
+    (!Number.isInteger(input.max_version_code) || input.max_version_code < 1)
+  ) {
+    return "Maximum version code must be a positive integer.";
   }
   if (
     input.min_version_code !== null &&

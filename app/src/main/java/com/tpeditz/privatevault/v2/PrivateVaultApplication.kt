@@ -12,6 +12,11 @@ import com.tpeditz.privatevault.v2.policy.SupabasePolicyClient
 import com.tpeditz.privatevault.v2.security.SensitiveClipboardManager
 import com.tpeditz.privatevault.v2.security.VaultSessionManager
 import com.tpeditz.privatevault.v2.sync.GoogleDriveSyncManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.io.File
 
 /**
@@ -80,7 +85,16 @@ class PrivateVaultApplication : Application() {
             policyGate = otaPolicyGate
         )
         googleDriveSyncManager = GoogleDriveSyncManager()
-        OtaPolicyScheduler.schedulePeriodicPolicyCheck(this)
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            val autoEnabled = runCatching { preferencesRepository.automaticOtaCheckEnabled.first() }.getOrDefault(true)
+            if (autoEnabled) {
+                val interval = runCatching { preferencesRepository.effectiveOtaCheckIntervalHours.first() }
+                    .getOrDefault(com.tpeditz.privatevault.v2.policy.AllowlistedFeatureFlags.DEFAULT_UPDATE_CHECK_INTERVAL_HOURS)
+                OtaPolicyScheduler.schedulePeriodicPolicyCheck(this@PrivateVaultApplication, interval)
+            } else {
+                OtaPolicyScheduler.cancelPeriodicPolicyCheck(this@PrivateVaultApplication)
+            }
+        }
     }
 
     companion object {

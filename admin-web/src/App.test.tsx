@@ -210,6 +210,7 @@ describe("Private Vault Admin Control Center", () => {
     await waitFor(() => expect(screen.getByText(/Control Center Overview/i)).toBeInTheDocument());
 
     await user.click(screen.getByRole("button", { name: /^Releases$/i }));
+    await user.type(screen.getByLabelText(/Version Name/i), "2.1.2");
     await user.click(screen.getByRole("button", { name: /^Create Draft$/i }));
     await waitFor(() => expect(screen.getByText("Unable to connect. Please try again.")).toBeInTheDocument());
 

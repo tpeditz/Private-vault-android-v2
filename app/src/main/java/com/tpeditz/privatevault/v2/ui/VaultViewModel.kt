@@ -59,6 +59,7 @@ import com.tpeditz.privatevault.v2.sync.GoogleDriveSyncManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,7 +86,8 @@ class VaultViewModel(
     private val preferencesRepository: AppPreferencesRepository,
     private val clipboardManager: SensitiveClipboardManager,
     val otaUpdateManager: OtaUpdateManager,
-    val googleDriveSyncManager: GoogleDriveSyncManager
+    val googleDriveSyncManager: GoogleDriveSyncManager,
+    private val feedbackClient: SupabaseFeedbackClient = SupabaseFeedbackClient()
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(VaultUiState())
@@ -106,6 +108,10 @@ class VaultViewModel(
     private val cloudUploadOpSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var activeCloudUploadOpId: Long = 0L
     private val activeNoteSaveIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val checklistSaveCoordinator = ChecklistSaveCoordinator(
+        persistNote = { note, expectedSid -> repository.saveItem(item = note, expectedSessionId = expectedSid) },
+        isSessionValid = { expectedSid -> sessionManager.getCurrentSessionId() == expectedSid }
+    )
     private var foregroundOtaJob: Job? = null
     private var installUpdateJob: Job? = null
     private var lastAutomaticOtaAttemptElapsed: Long? = null
@@ -117,7 +123,7 @@ class VaultViewModel(
     )
     private val _sessionDismissedRepeatAnnouncementIds = MutableStateFlow<Set<String>>(emptySet())
     private var lastDismissedOnceAnnouncementIds: Set<String> = emptySet()
-    private val feedbackClient by lazy { SupabaseFeedbackClient() }
+    private val feedbackSubmitInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     private var submitFeedbackJob: Job? = null
 
     // Bounded volatile cache for decrypted media thumbnails (12 MiB max), strictly cleared and wiped on eviction, lock, or session change.
@@ -156,6 +162,8 @@ class VaultViewModel(
                                 lastCloudBackupStatusMessage = null, privacyMetrics = PrivacyHealthMetrics()) }
                         }
                         if (lastActiveSessionId != null && lastActiveSessionId != session.sessionId) {
+                            checklistSaveCoordinator.clearSessionState()
+                            pendingAutoPrepareJob?.cancel()
                             cancelBackup()
                             cancelRestore()
                             clearPendingRestore()
@@ -176,6 +184,8 @@ class VaultViewModel(
                     is VaultSessionManager.SessionState.Locked -> {
                         lastActiveSessionId = null
                         _sessionDismissedRepeatAnnouncementIds.value = emptySet()
+                        checklistSaveCoordinator.clearSessionState()
+                        pendingAutoPrepareJob?.cancel()
                         clearVolatileThumbnailCache()
                         loadItemsJob?.cancel()
                         cancelBackup()
@@ -208,7 +218,17 @@ class VaultViewModel(
                                 lastCloudBackupStatusMessage = null,
                                 currentSecondary = SecondaryDestination.None,
                                 pendingRestorePayload = null,
-                                pendingRestoreError = null
+                                pendingRestoreError = null,
+                                corruptedRecordsCount = 0,
+                                activeSnackbarMessage = null,
+                                activeErrorMessage = null,
+                                selectedFolderId = null,
+                                selectedCategory = null,
+                                filterFavoritesOnly = false,
+                                filterArchivedOnly = false,
+                                filterTrashOnly = false,
+                                filterWeakPasswordsOnly = false,
+                                filterReusedPasswordsOnly = false
                             )
                         }
                     }
@@ -451,13 +471,17 @@ class VaultViewModel(
     fun createVault(passwordChars: CharArray, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val res = repository.createInitialVault(passwordChars)
-            val nowInitialized = res is AuthResult.Success || repository.isVaultInitialized()
-            _uiState.update { it.copy(isLoading = false, isVaultInitialized = nowInitialized) }
-            when (res) {
-                is AuthResult.Success -> onResult(true, null)
-                is AuthResult.Error -> onResult(false, res.message)
-                else -> onResult(false, "Initialization failed")
+            try {
+                val res = repository.createInitialVault(passwordChars)
+                val nowInitialized = res is AuthResult.Success || repository.isVaultInitialized()
+                _uiState.update { it.copy(isLoading = false, isVaultInitialized = nowInitialized) }
+                when (res) {
+                    is AuthResult.Success -> onResult(true, null)
+                    is AuthResult.Error -> onResult(false, res.message)
+                    else -> onResult(false, "Initialization failed")
+                }
+            } finally {
+                Arrays.fill(passwordChars, '\u0000')
             }
         }
     }
@@ -465,13 +489,17 @@ class VaultViewModel(
     fun unlockWithPassword(passwordChars: CharArray, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val res = repository.unlockVault(passwordChars)
-            _uiState.update { it.copy(isLoading = false) }
-            when (res) {
-                is AuthResult.Success -> onResult(true, null)
-                is AuthResult.IncorrectPassword, is AuthResult.InvalidPassword -> onResult(false, "Incorrect master password.")
-                is AuthResult.Error -> onResult(false, res.message)
-                is AuthResult.LockedOut -> onResult(false, "Too many failed attempts. Try again in ${res.remainingSeconds}s.")
+            try {
+                val res = repository.unlockVault(passwordChars)
+                _uiState.update { it.copy(isLoading = false) }
+                when (res) {
+                    is AuthResult.Success -> onResult(true, null)
+                    is AuthResult.IncorrectPassword, is AuthResult.InvalidPassword -> onResult(false, "Incorrect master password.")
+                    is AuthResult.Error -> onResult(false, res.message)
+                    is AuthResult.LockedOut -> onResult(false, "Too many failed attempts. Try again in ${res.remainingSeconds}s.")
+                }
+            } finally {
+                Arrays.fill(passwordChars, '\u0000')
             }
         }
     }
@@ -692,13 +720,13 @@ class VaultViewModel(
         }
         viewModelScope.launch {
             try {
-                repository.saveItem(
-                    item = note.copy(updatedAtEpochMs = System.currentTimeMillis()),
-                    expectedSessionId = expectedSessionId
-                )
+                val persisted = checklistSaveCoordinator.saveExplicitNote(note, expectedSessionId)
                 if (sessionManager.getCurrentSessionId() != expectedSessionId) {
                     onComplete?.invoke(false, "Your vault was locked before saving finished.")
                     return@launch
+                }
+                _uiState.update { state ->
+                    state.copy(notes = state.notes.map { if (it.id == persisted.id) persisted else it })
                 }
                 loadActiveVaultItems()
                 onComplete?.invoke(true, null)
@@ -713,30 +741,88 @@ class VaultViewModel(
     }
 
     fun toggleChecklistItem(noteId: String, entryId: String) {
-        val note = _uiState.value.notes.find { it.id == noteId } ?: return
-        val updatedEntries = note.checklistItems.map {
-            if (it.id == entryId) it.copy(isChecked = !it.isChecked) else it
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        if (expectedSessionId == null || !_uiState.value.isUnlocked) return
+
+        var updatedNote: NoteRecord? = null
+        _uiState.update { state ->
+            val current = state.notes.find { it.id == noteId } ?: return@update state
+            val updatedEntries = current.checklistItems.map {
+                if (it.id == entryId) it.copy(isChecked = !it.isChecked) else it
+            }
+            val next = current.copy(
+                checklistItems = updatedEntries,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+            updatedNote = next
+            state.copy(notes = state.notes.map { if (it.id == noteId) next else it })
         }
-        saveNote(note.copy(checklistItems = updatedEntries))
+        val queuedNote = updatedNote ?: return
+        checklistSaveCoordinator.stageChecklistToggle(queuedNote)
+
+        viewModelScope.launch {
+            try {
+                checklistSaveCoordinator.flushStagedChecklistToggle(noteId, expectedSessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(activeSnackbarMessage = VaultErrorMapper.mapVaultActionError(e)) }
+                loadActiveVaultItems()
+            } finally {
+                if (!checklistSaveCoordinator.hasPendingToggles(noteId) &&
+                    sessionManager.getCurrentSessionId() == expectedSessionId
+                ) {
+                    loadActiveVaultItems()
+                }
+            }
+        }
+    }
+
+    fun clearActiveFeedbackMessages() {
+        _uiState.update { it.copy(activeSnackbarMessage = null, activeErrorMessage = null) }
+    }
+
+    private fun launchSessionPinnedMutation(block: suspend (expectedSessionId: Long) -> Unit) {
+        val expectedSessionId = sessionManager.getCurrentSessionId() ?: run {
+            _uiState.update { it.copy(activeErrorMessage = "Vault is locked. Unlock your vault to continue.") }
+            return
+        }
+        viewModelScope.launch {
+            try {
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) return@launch
+                block(expectedSessionId)
+                if (sessionManager.getCurrentSessionId() == expectedSessionId) {
+                    loadActiveVaultItems()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(activeErrorMessage = VaultErrorMapper.mapVaultActionError(e)) }
+            }
+        }
     }
 
     fun deleteNote(noteId: String, permanent: Boolean = false) {
-        viewModelScope.launch {
+        launchSessionPinnedMutation { expectedSessionId ->
             if (permanent) {
-                repository.deleteItem(noteId)
+                repository.deleteItem(noteId, expectedSessionId = expectedSessionId)
             } else {
-                val note = _uiState.value.notes.find { it.id == noteId } ?: return@launch
-                repository.saveItem(note.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()))
+                val note = _uiState.value.notes.find { it.id == noteId } ?: return@launchSessionPinnedMutation
+                repository.saveItem(
+                    note.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()),
+                    expectedSessionId = expectedSessionId
+                )
             }
-            loadActiveVaultItems()
         }
     }
 
     fun restoreNoteFromTrash(noteId: String) {
-        viewModelScope.launch {
-            val note = _uiState.value.notes.find { it.id == noteId } ?: return@launch
-            repository.saveItem(note.copy(isTrashed = false, updatedAtEpochMs = System.currentTimeMillis()))
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            val note = _uiState.value.notes.find { it.id == noteId } ?: return@launchSessionPinnedMutation
+            repository.saveItem(
+                note.copy(isTrashed = false, updatedAtEpochMs = System.currentTimeMillis()),
+                expectedSessionId = expectedSessionId
+            )
         }
     }
 
@@ -745,29 +831,35 @@ class VaultViewModel(
     // ============================================================================================
 
     fun saveCredential(cred: CredentialRecord) {
-        viewModelScope.launch {
-            repository.saveItem(cred.copy(updatedAtEpochMs = System.currentTimeMillis()))
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.saveItem(
+                cred.copy(updatedAtEpochMs = System.currentTimeMillis()),
+                expectedSessionId = expectedSessionId
+            )
         }
     }
 
     fun deleteCredential(id: String, permanent: Boolean = false) {
-        viewModelScope.launch {
+        launchSessionPinnedMutation { expectedSessionId ->
             if (permanent) {
-                repository.deleteItem(id)
+                repository.deleteItem(id, expectedSessionId = expectedSessionId)
             } else {
-                val cred = _uiState.value.credentials.find { it.id == id } ?: return@launch
-                repository.saveItem(cred.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()))
+                val cred = _uiState.value.credentials.find { it.id == id } ?: return@launchSessionPinnedMutation
+                repository.saveItem(
+                    cred.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()),
+                    expectedSessionId = expectedSessionId
+                )
             }
-            loadActiveVaultItems()
         }
     }
 
     fun restoreCredentialFromTrash(id: String) {
-        viewModelScope.launch {
-            val cred = _uiState.value.credentials.find { it.id == id } ?: return@launch
-            repository.saveItem(cred.copy(isTrashed = false, updatedAtEpochMs = System.currentTimeMillis()))
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            val cred = _uiState.value.credentials.find { it.id == id } ?: return@launchSessionPinnedMutation
+            repository.saveItem(
+                cred.copy(isTrashed = false, updatedAtEpochMs = System.currentTimeMillis()),
+                expectedSessionId = expectedSessionId
+            )
         }
     }
 
@@ -822,46 +914,43 @@ class VaultViewModel(
     // ============================================================================================
 
     fun saveLink(link: SecureLinkRecord) {
-        viewModelScope.launch {
-            repository.saveItem(link.copy(updatedAtEpochMs = System.currentTimeMillis()))
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.saveItem(
+                link.copy(updatedAtEpochMs = System.currentTimeMillis()),
+                expectedSessionId = expectedSessionId
+            )
         }
     }
 
     fun deleteLink(id: String) {
-        viewModelScope.launch {
-            repository.deleteItem(id)
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.deleteItem(id, expectedSessionId = expectedSessionId)
         }
     }
 
     fun createAlbum(name: String) {
-        viewModelScope.launch {
+        launchSessionPinnedMutation { expectedSessionId ->
             val album = VaultAlbumRecord(name = name)
-            repository.saveItem(album)
-            loadActiveVaultItems()
+            repository.saveItem(album, expectedSessionId = expectedSessionId)
         }
     }
 
     fun assignMediaToAlbum(mediaId: String, albumId: String) {
-        viewModelScope.launch {
-            val media = _uiState.value.media.find { it.id == mediaId } ?: return@launch
-            repository.saveItem(media.copy(albumId = albumId))
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            val media = _uiState.value.media.find { it.id == mediaId } ?: return@launchSessionPinnedMutation
+            repository.saveItem(media.copy(albumId = albumId), expectedSessionId = expectedSessionId)
         }
     }
 
     fun deleteAlbum(albumId: String) {
-        viewModelScope.launch {
-            repository.deleteItem(albumId)
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.deleteItem(albumId, expectedSessionId = expectedSessionId)
         }
     }
 
     fun deleteMedia(id: String) {
-        viewModelScope.launch {
-            repository.deleteItem(id)
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.deleteItem(id, expectedSessionId = expectedSessionId)
         }
     }
 
@@ -876,10 +965,10 @@ class VaultViewModel(
         _uiState.update { it.copy(pendingSharedText = null) }
     }
 
-    fun saveSharedTextAsNote(
-        title: String,
-        body: String,
-        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    private fun launchSessionPinnedSharedSave(
+        successSnackbar: String,
+        onComplete: (Boolean, String?) -> Unit,
+        buildRecord: () -> VaultItem?
     ) {
         val expectedSessionId = sessionManager.getCurrentSessionId() ?: run {
             onComplete(false, "Your vault is locked. Unlock it and try again.")
@@ -891,35 +980,58 @@ class VaultViewModel(
                     onComplete(false, "Your vault was locked. Unlock it and try again.")
                     return@launch
                 }
-                val cleanBody = body.trim().take(100_000)
-                if (cleanBody.isBlank()) {
-                    onComplete(false, "Cannot save an empty shared item.")
+                val record = buildRecord() ?: return@launch
+                repository.saveItem(record, expectedSessionId = expectedSessionId)
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    onComplete(false, "Your vault was locked. Unlock it and try again.")
                     return@launch
                 }
-                val resolvedTitle = title.trim().ifBlank {
-                    cleanBody.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: "Shared Note"
-                }
-                val now = System.currentTimeMillis()
-                repository.saveItem(
-                    NoteRecord(
-                        title = resolvedTitle,
-                        body = cleanBody,
-                        category = "Shared",
-                        createdAtEpochMs = now,
-                        updatedAtEpochMs = now
-                    )
-                )
                 loadActiveVaultItems()
                 _uiState.update {
                     it.copy(
                         pendingSharedText = null,
-                        activeSnackbarMessage = "Saved shared text as note"
+                        activeSnackbarMessage = successSnackbar
                     )
                 }
                 onComplete(true, null)
+            } catch (e: CancellationException) {
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    onComplete(false, "Your vault was locked. Unlock it and try again.")
+                } else {
+                    onComplete(false, "Save was cancelled.")
+                }
+                throw e
             } catch (e: Exception) {
                 onComplete(false, VaultErrorMapper.mapVaultActionError(e))
             }
+        }
+    }
+
+    fun saveSharedTextAsNote(
+        title: String,
+        body: String,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        launchSessionPinnedSharedSave(
+            successSnackbar = "Saved shared text as note",
+            onComplete = onComplete
+        ) {
+            val cleanBody = body.trim().take(100_000)
+            if (cleanBody.isBlank()) {
+                onComplete(false, "Cannot save an empty shared item.")
+                return@launchSessionPinnedSharedSave null
+            }
+            val resolvedTitle = title.trim().ifBlank {
+                cleanBody.lineSequence().firstOrNull { it.isNotBlank() }?.take(60) ?: "Shared Note"
+            }
+            val now = System.currentTimeMillis()
+            NoteRecord(
+                title = resolvedTitle,
+                body = cleanBody,
+                category = "Shared",
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
         }
     }
 
@@ -928,52 +1040,32 @@ class VaultViewModel(
         url: String,
         onComplete: (Boolean, String?) -> Unit = { _, _ -> }
     ) {
-        val expectedSessionId = sessionManager.getCurrentSessionId() ?: run {
-            onComplete(false, "Your vault is locked. Unlock it and try again.")
-            return
-        }
-        viewModelScope.launch {
-            try {
-                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
-                    onComplete(false, "Your vault was locked. Unlock it and try again.")
-                    return@launch
-                }
-                val cleanUrl = url.trim().take(4_096)
-                if (cleanUrl.isBlank()) {
-                    onComplete(false, "Please enter a valid link or URL.")
-                    return@launch
-                }
-                val resolvedTitle = title.trim().ifBlank {
-                    runCatching { android.net.Uri.parse(cleanUrl).host }.getOrNull()?.takeIf { !it.isNullOrBlank() }
-                        ?: "Shared Link"
-                }
-                val now = System.currentTimeMillis()
-                repository.saveItem(
-                    SecureLinkRecord(
-                        title = resolvedTitle,
-                        url = cleanUrl,
-                        createdAtEpochMs = now,
-                        updatedAtEpochMs = now
-                    )
-                )
-                loadActiveVaultItems()
-                _uiState.update {
-                    it.copy(
-                        pendingSharedText = null,
-                        activeSnackbarMessage = "Saved shared link to vault"
-                    )
-                }
-                onComplete(true, null)
-            } catch (e: Exception) {
-                onComplete(false, VaultErrorMapper.mapVaultActionError(e))
+        launchSessionPinnedSharedSave(
+            successSnackbar = "Saved shared link to vault",
+            onComplete = onComplete
+        ) {
+            val cleanUrl = url.trim().take(4_096)
+            if (cleanUrl.isBlank()) {
+                onComplete(false, "Please enter a valid link or URL.")
+                return@launchSessionPinnedSharedSave null
             }
+            val resolvedTitle = title.trim().ifBlank {
+                runCatching { android.net.Uri.parse(cleanUrl).host }.getOrNull()?.takeIf { !it.isNullOrBlank() }
+                    ?: "Shared Link"
+            }
+            val now = System.currentTimeMillis()
+            SecureLinkRecord(
+                title = resolvedTitle,
+                url = cleanUrl,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
         }
     }
 
     fun deleteDocument(id: String) {
-        viewModelScope.launch {
-            repository.deleteItem(id)
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.deleteItem(id, expectedSessionId = expectedSessionId)
         }
     }
 
@@ -995,8 +1087,10 @@ class VaultViewModel(
                 try {
                     repository.importVisualMediaFromUri(uri)
                     imported++
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    SafeVaultLogger.e("Media", "Import failed for $uri", e)
+                    SafeVaultLogger.e("Media", "Import failed for item $index", e)
                     failed++
                 }
             }
@@ -1019,8 +1113,10 @@ class VaultViewModel(
                 try {
                     repository.importDocumentFromUri(uri)
                     imported++
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    SafeVaultLogger.e("Document", "Import failed for $uri", e)
+                    SafeVaultLogger.e("Document", "Import failed for item $index", e)
                     failed++
                 }
             }
@@ -1157,8 +1253,8 @@ class VaultViewModel(
     }
 
     private fun computeIsCloudRecoveryLegacyShort(): Boolean {
-        if (realSessionId() == null) return false
-        val chars = AutoCloudBackupKeyStore.readRecoveryPasswordOrNull(context) ?: return false
+        val session = sessionManager.getActiveSession()
+        val chars = AutoCloudBackupKeyStore.readRecoveryPasswordForRealSession(context, session) ?: return false
         return try {
             PasswordPolicy.isShortLegacyPassword(chars)
         } finally {
@@ -1228,6 +1324,8 @@ class VaultViewModel(
                 }
                 loadActiveVaultItems()
                 withContext(Dispatchers.Main) { onComplete?.invoke(ok, if (ok) null else "Check your primary password and use at least 12 characters for your decoy password.") }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { onComplete?.invoke(false, VaultErrorMapper.mapVaultActionError(e)) }
             } finally {
@@ -1243,8 +1341,12 @@ class VaultViewModel(
                 val ok = repository.disableDecoyVault(primaryPasswordChars)
                 loadActiveVaultItems()
                 withContext(Dispatchers.Main) { onComplete?.invoke(ok) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { onComplete?.invoke(false) }
+            } finally {
+                Arrays.fill(primaryPasswordChars, '\u0000')
             }
         }
     }
@@ -1282,7 +1384,13 @@ class VaultViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 requireRealSession()
+                val previousEmail = preferencesRepository.connectedGoogleAccount.first().trim()
                 val cleanEmail = email.trim()
+                if (previousEmail.isNotBlank() && !previousEmail.equals(cleanEmail, ignoreCase = true)) {
+                    pendingAutoPrepareJob?.cancelAndJoin()
+                    CloudBackupScheduler.cancelAllCloudWork(context)
+                    CloudBackupScheduler.clearPendingSnapshots(context)
+                }
                 preferencesRepository.setConnectedGoogleAccount(cleanEmail)
                 preferencesRepository.setAutoCloudBackupStatus("Connected to $cleanEmail")
                 val autoEnabled = preferencesRepository.autoCloudBackupEnabled.first()
@@ -1301,8 +1409,10 @@ class VaultViewModel(
                     }
                     onComplete?.invoke(true)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                SafeVaultLogger.w("VaultViewModel", "Failed to persist Google account: ${e.message}")
+                SafeVaultLogger.w("VaultViewModel", "Failed to persist Google account", e)
                 withContext(Dispatchers.Main) { onComplete?.invoke(false) }
             }
         }
@@ -1312,6 +1422,7 @@ class VaultViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 requireRealSession()
+                pendingAutoPrepareJob?.cancelAndJoin()
                 CloudBackupScheduler.cancelAllCloudWork(context)
                 CloudBackupScheduler.clearPendingSnapshots(context)
                 AutoCloudBackupKeyStore.clearRecoveryPassword(context)
@@ -1332,6 +1443,8 @@ class VaultViewModel(
                     }
                     onComplete(true, null)
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { onComplete(false, VaultErrorMapper.mapCloudError(e)) }
             }
@@ -1377,10 +1490,12 @@ class VaultViewModel(
                                 onComplete(false, policy.errorMessage ?: "Use at least ${PasswordPolicy.MIN_NEW_PASSWORD_LENGTH} characters.")
                             }
                         }
-                        val stored = AutoCloudBackupKeyStore.storeRecoveryPassword(context, recoveryPasswordChars)
-                        if (!stored) {
-                            return@launch withContext(Dispatchers.Main) {
-                                onComplete(false, "Could not protect recovery password on this device.")
+                        when (val storeRes = AutoCloudBackupKeyStore.storeRecoveryPasswordResult(context, recoveryPasswordChars)) {
+                            AutoCloudBackupKeyStore.StoreResult.Success -> Unit
+                            is AutoCloudBackupKeyStore.StoreResult.Failure -> {
+                                return@launch withContext(Dispatchers.Main) {
+                                    onComplete(false, storeRes.userMessage)
+                                }
                             }
                         }
                     } else if (!AutoCloudBackupKeyStore.hasRecoveryPassword(context)) {
@@ -1409,6 +1524,7 @@ class VaultViewModel(
                     }
                     preparePendingAutoCloudBackupIfNeeded(forceImmediateTrigger = true)
                 } else {
+                    pendingAutoPrepareJob?.cancelAndJoin()
                     CloudBackupScheduler.cancelAllCloudWork(context)
                     CloudBackupScheduler.clearPendingSnapshots(context)
                     AutoCloudBackupKeyStore.clearRecoveryPassword(context)
@@ -1427,6 +1543,8 @@ class VaultViewModel(
                         onComplete(true, null)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { onComplete(false, VaultErrorMapper.mapCloudError(e)) }
             } finally {
@@ -1473,7 +1591,11 @@ class VaultViewModel(
             if (!preferencesRepository.autoCloudBackupEnabled.first()) return@launch
             val email = preferencesRepository.connectedGoogleAccount.first().trim()
             if (email.isBlank()) return@launch
-            val recoveryPwd = AutoCloudBackupKeyStore.readRecoveryPasswordOrNull(context) ?: return@launch
+            val recoveryPwd = AutoCloudBackupKeyStore.readRecoveryPasswordForRealSession(context, session)
+            if (recoveryPwd == null) {
+                preferencesRepository.setAutoCloudBackupStatus("Setup incomplete — set an automatic backup password")
+                return@launch
+            }
             try {
                 val items = repository.getAllItemsForBackupOrThrow(session.sessionId)
                 CloudBackupScheduler.stageEncryptedSnapshot(context, email) { fos ->
@@ -1498,8 +1620,16 @@ class VaultViewModel(
             } catch (e: com.tpeditz.privatevault.v2.data.CorruptedVaultRecordsException) {
                 SafeVaultLogger.w("VaultViewModel", "Pending auto backup aborted: unreadable records")
                 preferencesRepository.setAutoCloudBackupStatus("Some vault items could not be read — backup not created")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                SafeVaultLogger.w("VaultViewModel", "Pending auto backup staging failed: ${e.message}")
+                SafeVaultLogger.w("VaultViewModel", "Pending auto backup staging failed", e)
+                val isSpace = e.message?.contains("space", ignoreCase = true) == true ||
+                    e.message?.contains("ENOSPC", ignoreCase = true) == true
+                preferencesRepository.setAutoCloudBackupStatus(
+                    if (isSpace) "Not enough storage space to prepare backup"
+                    else "Could not prepare automatic backup — will retry"
+                )
             } finally {
                 Arrays.fill(recoveryPwd, '\u0000')
             }
@@ -1533,7 +1663,10 @@ class VaultViewModel(
                     resolvedChars = backupPasswordChars
                     backupPasswordChars
                 } else {
-                    val unwrapped = AutoCloudBackupKeyStore.readRecoveryPasswordOrNull(context)
+                    val unwrapped = AutoCloudBackupKeyStore.readRecoveryPasswordForRealSession(
+                        context,
+                        sessionManager.getActiveSession()
+                    )
                         ?: return@launch withContext(Dispatchers.Main) {
                             completeCurrent(false, "Enter a backup password or configure an Automatic Backup recovery password first.")
                         }
@@ -1811,6 +1944,8 @@ class VaultViewModel(
                 } else {
                     withContext(Dispatchers.Main) { onComplete(false) }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) { onComplete(false) }
             }
@@ -1835,16 +1970,17 @@ class VaultViewModel(
     }
 
     fun saveAuthenticator(record: AuthenticatorRecord) {
-        viewModelScope.launch {
-            repository.saveItem(record.copy(updatedAtEpochMs = System.currentTimeMillis()))
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.saveItem(
+                record.copy(updatedAtEpochMs = System.currentTimeMillis()),
+                expectedSessionId = expectedSessionId
+            )
         }
     }
 
     fun deleteAuthenticator(id: String) {
-        viewModelScope.launch {
-            repository.deleteItem(id)
-            loadActiveVaultItems()
+        launchSessionPinnedMutation { expectedSessionId ->
+            repository.deleteItem(id, expectedSessionId = expectedSessionId)
         }
     }
 
@@ -2165,7 +2301,7 @@ class VaultViewModel(
                     resultCurrent(null, "Restore cancelled")
                 }
             } catch (e: Exception) {
-                SafeVaultLogger.w("Restore", "Failed to decrypt backup: ${e.message}")
+                SafeVaultLogger.w("Restore", "Failed to decrypt backup", e)
                 stagingDir.deleteRecursively()
                 val friendly = VaultErrorMapper.mapRestoreError(e)
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) {
@@ -2472,6 +2608,8 @@ class VaultViewModel(
     ) {
         val policy = PasswordPolicy.validateNewPassword(newPasswordChars, "Master password")
         if (!policy.isValid) {
+            Arrays.fill(currentPasswordChars, '\u0000')
+            Arrays.fill(newPasswordChars, '\u0000')
             onComplete(false, policy.errorMessage ?: "Use at least ${PasswordPolicy.MIN_NEW_PASSWORD_LENGTH} characters.")
             return
         }
@@ -2494,8 +2632,13 @@ class VaultViewModel(
                         onComplete(false, "Current password is incorrect.")
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { onComplete(false, VaultErrorMapper.mapVaultActionError(e)) }
+            } finally {
+                Arrays.fill(currentPasswordChars, '\u0000')
+                Arrays.fill(newPasswordChars, '\u0000')
             }
         }
     }
@@ -2524,7 +2667,7 @@ class VaultViewModel(
             it.copy(
                 betaEnrollmentAllowed = flags.betaEnrollmentEnabled,
                 onlineMaintenanceActive = flags.onlineMaintenance,
-                otaCheckIntervalHours = flags.updateCheckIntervalHours,
+                otaCheckIntervalHours = if (snapshot != null) flags.updateCheckIntervalHours else it.otaCheckIntervalHours,
                 activeAnnouncements = banners,
                 activeDialogAnnouncement = activeDialog,
                 feedbackState = feedbackState
@@ -2567,9 +2710,10 @@ class VaultViewModel(
         consentChecked: Boolean,
         onComplete: (Boolean, String) -> Unit
     ) {
-        if (submitFeedbackJob?.isActive == true) return
+        if (!feedbackSubmitInFlight.compareAndSet(false, true)) return
         val state = _uiState.value.feedbackState
         if (!state.isSubmissionAllowed) {
+            feedbackSubmitInFlight.set(false)
             onComplete(
                 false,
                 state.disabledReason ?: "Feedback submission is disabled pending server endpoint deployment."
@@ -2577,18 +2721,26 @@ class VaultViewModel(
             return
         }
         submitFeedbackJob = viewModelScope.launch {
-            when (val res = feedbackClient.submitFeedback(category, message, contact, consentChecked)) {
-                is SupabaseFeedbackClient.SubmitResult.Accepted -> {
-                    onComplete(true, "Saved successfully. Thank you for your feedback.")
-                }
+            try {
+                when (val res = feedbackClient.submitFeedback(category, message, contact, consentChecked)) {
+                    is SupabaseFeedbackClient.SubmitResult.Accepted -> {
+                        onComplete(true, "Saved successfully. Thank you for your feedback.")
+                    }
 
-                is SupabaseFeedbackClient.SubmitResult.Rejected -> {
-                    onComplete(false, res.message)
-                }
+                    is SupabaseFeedbackClient.SubmitResult.Rejected -> {
+                        onComplete(false, res.message)
+                    }
 
-                is SupabaseFeedbackClient.SubmitResult.NetworkError -> {
-                    onComplete(false, res.message)
+                    is SupabaseFeedbackClient.SubmitResult.NetworkError -> {
+                        onComplete(false, res.message)
+                    }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onComplete(false, VaultErrorMapper.mapVaultActionError(e))
+            } finally {
+                feedbackSubmitInFlight.set(false)
             }
         }
     }
@@ -2607,14 +2759,16 @@ class VaultViewModel(
             otaUpdateManager.recheckInstallPermissionAndVerifyCandidate()
             if (!otaForeground || !_uiState.value.isUnlocked) return@launch
 
+            val previousInterval = preferencesRepository.effectiveOtaCheckIntervalHours.first()
             val syncResult = otaUpdateManager.syncPolicySnapshot(forceRefresh = false)
             val displaySnapshot = syncResult?.anySnapshotForDisplay
             if (displaySnapshot != null) {
                 _policySnapshot.value = displaySnapshot
                 if (syncResult is PolicySyncResult.Fresh) {
-                    val currentInterval = preferencesRepository.effectiveOtaCheckIntervalHours.first()
-                    val targetInterval = displaySnapshot.featureFlags.updateCheckIntervalHours
-                    if (targetInterval != currentInterval) {
+                    val targetInterval = AllowlistedFeatureFlags.clampIntervalHours(
+                        displaySnapshot.featureFlags.updateCheckIntervalHours
+                    )
+                    if (targetInterval != previousInterval) {
                         preferencesRepository.setEffectiveOtaCheckIntervalHours(targetInterval)
                         if (preferencesRepository.automaticOtaCheckEnabled.first()) {
                             OtaPolicyScheduler.schedulePeriodicPolicyCheck(context, targetInterval)

@@ -19,26 +19,62 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  precheck:
     if: ${{ inputs.mode != 'verify' }}
-    name: Build Signed Production APK & OTA Manifest
+    name: Pre-Signing Tests, Lint & Unsigned Verification
     runs-on: ubuntu-latest
-
+    permissions:
+      contents: read
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x gradlew
+
+      - name: Run Pre-Release Unit Tests & Lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:lintRelease
+
+  release:
+    needs: precheck
+    if: ${{ inputs.mode != 'verify' }}
+    name: Build Signed Production APK & OTA Manifest
+    runs-on: ubuntu-latest
+    environment: production-signing
+    permissions:
+      contents: read
+    outputs:
+      tag_name: ${{ steps.verify_apk.outputs.tag_name }}
+      version_name: ${{ steps.verify_apk.outputs.version_name }}
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x gradlew
@@ -51,7 +87,7 @@ jobs:
           HAS_KEY_PWD: ${{ secrets.RELEASE_KEY_PASSWORD != '' }}
         run: |
           if [ "$HAS_KEYSTORE" != "true" ] || [ "$HAS_STORE_PWD" != "true" ] || [ "$HAS_ALIAS" != "true" ] || [ "$HAS_KEY_PWD" != "true" ]; then
-            echo "::error::Missing one or more required GitHub Actions secrets: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD."
+            echo "::error::Missing one or more required GitHub Actions secrets in production-signing environment: RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, RELEASE_KEY_ALIAS, RELEASE_KEY_PASSWORD."
             exit 1
           fi
 
@@ -61,9 +97,6 @@ jobs:
         run: |
           echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
           chmod 600 "${RUNNER_TEMP}/release.jks"
-
-      - name: Run Pre-Release Unit Tests & Lint
-        run: ./gradlew :app:testDebugUnitTest :app:lintDebug
 
       - name: Build Signed Release APK
         env:
@@ -144,7 +177,6 @@ jobs:
             fi
           fi
 
-          echo "apksigner_path=${APKSIGNER}" >> "$GITHUB_OUTPUT"
           TAG_NAME="v${VERSION_NAME}"
           echo "app_id=${APP_ID}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
@@ -160,7 +192,8 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           if [ "${{ inputs.mode }}" = "publish" ]; then
-            HTTP_CODE=$(curl -sS -o /tmp/current_update.json -w "%{http_code}" -L "https://github.com/tpeditz/Private-vault-android-v2/releases/latest/download/update.json" || echo "000")
+            HTTP_CODE=$(curl -sS -o /tmp/current_update.json -w "%{http_code}" -L "https://github.com/tpeditz/Private-vault-android-v2/releases/latest/download/update.json" || true)
+            HTTP_CODE=${HTTP_CODE:-000}
             if [ "$HTTP_CODE" = "200" ]; then
               PREV_CODE=$(python3 -c "import json; print(json.load(open('/tmp/current_update.json'))['versionCode'])")
               if [ "$VERSION_CODE" -le "$PREV_CODE" ]; then
@@ -191,7 +224,7 @@ jobs:
           cat release_artifacts/update.json
 
       - name: Upload Staged Release Artifacts (Test & Publish Modes)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: private-vault-release-staging-${{ github.run_number }}
           path: |
@@ -199,12 +232,38 @@ jobs:
             release_artifacts/update.json
           retention-days: 30
 
+      - name: Securely Shred Temporary Keystore
+        if: always()
+        run: |
+          if [ -f "${RUNNER_TEMP}/release.jks" ]; then
+            shred -u "${RUNNER_TEMP}/release.jks" || rm -f "${RUNNER_TEMP}/release.jks"
+          fi
+
+  publish:
+    name: Publish GitHub Release & Verify Live Assets
+    needs: release
+    if: ${{ inputs.mode == 'publish' }}
+    runs-on: ubuntu-latest
+    environment: production-release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download Staged Release Artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: private-vault-release-staging-${{ github.run_number }}
+          path: release_artifacts
+
       - name: Stage Draft GitHub Release & Promote
-        if: ${{ inputs.mode == 'publish' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ steps.verify_apk.outputs.tag_name }}
-          VERSION_NAME: ${{ steps.verify_apk.outputs.version_name }}
+          TAG_NAME: ${{ needs.release.outputs.tag_name }}
+          VERSION_NAME: ${{ needs.release.outputs.version_name }}
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
@@ -228,15 +287,7 @@ jobs:
           gh release edit "$TAG_NAME" --draft=false
 
       - name: Verify Published OTA Endpoints
-        if: ${{ inputs.mode == 'publish' }}
         run: bash scripts/verify_published_ota.sh release_artifacts/update.json
-
-      - name: Securely Shred Temporary Keystore
-        if: always()
-        run: |
-          if [ -f "${RUNNER_TEMP}/release.jks" ]; then
-            shred -u "${RUNNER_TEMP}/release.jks" || rm -f "${RUNNER_TEMP}/release.jks"
-          fi
 
   verify-live:
     name: Verify Existing Public OTA Assets
@@ -246,7 +297,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - name: Verify Published OTA Endpoints

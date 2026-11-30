@@ -142,7 +142,7 @@ fun PrivacyDashboardScreen(
                         ) {
                             if (uiState.privacyMetrics.weakPasswordsCount > 0) {
                                 Button(
-                                    onClick = { onNavigateToSecondary(SecondaryDestination.Tools) },
+                                    onClick = { onNavigateToSecondary(SecondaryDestination.ToolsStrengthAudit) },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Fix ${uiState.privacyMetrics.weakPasswordsCount} Weak")
@@ -150,7 +150,7 @@ fun PrivacyDashboardScreen(
                             }
                             if (uiState.privacyMetrics.reusedPasswordsCount > 0) {
                                 Button(
-                                    onClick = { onNavigateToSecondary(SecondaryDestination.Tools) },
+                                    onClick = { onNavigateToSecondary(SecondaryDestination.ToolsStrengthAudit) },
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text("Fix ${uiState.privacyMetrics.reusedPasswordsCount} Reused")
@@ -169,18 +169,18 @@ fun PrivacyDashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    MetricBox(title = "Notes", count = uiState.notes.size, modifier = Modifier.weight(1f))
-                    MetricBox(title = "Passwords", count = uiState.credentials.size, modifier = Modifier.weight(1f))
-                    MetricBox(title = "Media", count = uiState.media.size, modifier = Modifier.weight(1f))
+                    MetricBox(title = "Notes", count = uiState.notes.count { !it.isTrashed && !it.isArchived }, modifier = Modifier.weight(1f))
+                    MetricBox(title = "Passwords", count = uiState.credentials.count { !it.isTrashed }, modifier = Modifier.weight(1f))
+                    MetricBox(title = "Media", count = uiState.media.count { !it.isTrashed }, modifier = Modifier.weight(1f))
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    MetricBox(title = "Documents", count = uiState.documents.size, modifier = Modifier.weight(1f))
-                    MetricBox(title = "Secure Links", count = uiState.secureLinks.size, modifier = Modifier.weight(1f))
-                    MetricBox(title = "Authenticator", count = uiState.authenticators.size, modifier = Modifier.weight(1f))
+                    MetricBox(title = "Documents", count = uiState.documents.count { !it.isTrashed }, modifier = Modifier.weight(1f))
+                    MetricBox(title = "Secure Links", count = uiState.secureLinks.count { !it.isTrashed }, modifier = Modifier.weight(1f))
+                    MetricBox(title = "Authenticator", count = uiState.authenticators.count { !it.isTrashed }, modifier = Modifier.weight(1f))
                 }
             }
 

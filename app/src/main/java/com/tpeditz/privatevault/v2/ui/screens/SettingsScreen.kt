@@ -52,7 +52,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,8 +80,9 @@ fun SettingsScreen(
     onSetScreenshotProtection: (Boolean) -> Unit,
     onSetAutoLockTimeout: (Int) -> Unit
 ) {
-    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showBenchmarkDialog by remember { mutableStateOf(false) }
+    var benchmarkRunning by remember { mutableStateOf(false) }
     var benchmarkResult by remember { mutableStateOf<CryptoEngine.KdfBenchmarkResult?>(null) }
 
     Scaffold(
@@ -228,10 +233,21 @@ fun SettingsScreen(
                         SettingsRow(
                             icon = Icons.Default.Speed,
                             title = "KDF Performance Benchmark",
-                            subtitle = "Measure device Argon2id derivation latency",
+                            subtitle = if (benchmarkRunning) "Running Argon2id benchmark..." else "Measure device Argon2id derivation latency",
                             onClick = {
-                                benchmarkResult = CryptoEngine.measureKdfBenchmark()
-                                showBenchmarkDialog = true
+                                if (!benchmarkRunning) {
+                                    benchmarkRunning = true
+                                    scope.launch {
+                                        try {
+                                            benchmarkResult = withContext(Dispatchers.Default) {
+                                                CryptoEngine.measureKdfBenchmark()
+                                            }
+                                            showBenchmarkDialog = true
+                                        } finally {
+                                            benchmarkRunning = false
+                                        }
+                                    }
+                                }
                             }
                         )
                     }

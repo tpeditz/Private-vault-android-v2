@@ -1,5 +1,6 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { getLocalTimezoneLabel, resolveScheduledTimestampInput, toLocalInputValue } from "../lib/dateTime";
 import {
   validateAnnouncementInput,
   type AnnouncementInput,
@@ -33,8 +34,11 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
   const [minVer, setMinVer] = useState("");
   const [maxVer, setMaxVer] = useState("");
   const [repeatMode, setRepeatMode] = useState<AnnouncementRepeatMode>("once");
-  const [startsAt, setStartsAt] = useState(() => new Date().toISOString().slice(0, 16));
+  const [startsAt, setStartsAt] = useState(() => toLocalInputValue(new Date().toISOString()));
   const [endsAt, setEndsAt] = useState("");
+  const [originalStartsAt, setOriginalStartsAt] = useState<string | null>(null);
+  const [originalEndsAt, setOriginalEndsAt] = useState<string | null>(null);
+  const localTimezoneLabel = useMemo(() => getLocalTimezoneLabel(), []);
   const [previewTarget, setPreviewTarget] = useState<{
     title: string;
     message: string;
@@ -61,8 +65,10 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
     setMinVer("");
     setMaxVer("");
     setRepeatMode("once");
-    setStartsAt(new Date().toISOString().slice(0, 16));
+    setStartsAt(toLocalInputValue(new Date().toISOString()));
     setEndsAt("");
+    setOriginalStartsAt(null);
+    setOriginalEndsAt(null);
   };
 
   const loadAnnouncementForEdit = (a: AnnouncementRecord) => {
@@ -74,8 +80,10 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
     setMinVer(a.min_version_code !== null ? String(a.min_version_code) : "");
     setMaxVer(a.max_version_code !== null ? String(a.max_version_code) : "");
     setRepeatMode(a.repeat_mode);
-    setStartsAt(a.starts_at ? a.starts_at.slice(0, 16) : new Date().toISOString().slice(0, 16));
-    setEndsAt(a.ends_at ? a.ends_at.slice(0, 16) : "");
+    setStartsAt(a.starts_at ? toLocalInputValue(a.starts_at) : toLocalInputValue(new Date().toISOString()));
+    setEndsAt(a.ends_at ? toLocalInputValue(a.ends_at) : "");
+    setOriginalStartsAt(a.starts_at ?? null);
+    setOriginalEndsAt(a.ends_at ?? null);
     setErrorMsg(null);
     setSuccessMsg(null);
   };
@@ -83,6 +91,27 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
   const handleSave = async (desiredState: AnnouncementState) => {
     setErrorMsg(null);
     setSuccessMsg(null);
+    const resolvedStart = resolveScheduledTimestampInput({
+      rawInput: startsAt,
+      originalIso: editingId ? originalStartsAt : null,
+      required: true,
+      fieldLabel: "Starts At",
+    });
+    if (!resolvedStart.ok) {
+      setErrorMsg(resolvedStart.error);
+      return;
+    }
+    const resolvedEnd = resolveScheduledTimestampInput({
+      rawInput: endsAt,
+      originalIso: editingId ? originalEndsAt : null,
+      required: false,
+      fieldLabel: "Ends At",
+    });
+    if (!resolvedEnd.ok) {
+      setErrorMsg(resolvedEnd.error);
+      return;
+    }
+
     const input: AnnouncementInput = {
       title,
       message,
@@ -92,8 +121,8 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
       max_version_code: maxVer.trim() ? Number(maxVer) : null,
       state: desiredState,
       repeat_mode: repeatMode,
-      starts_at: startsAt ? new Date(startsAt).toISOString() : new Date().toISOString(),
-      ends_at: endsAt ? new Date(endsAt).toISOString() : null,
+      starts_at: resolvedStart.isoUtc as string,
+      ends_at: resolvedEnd.isoUtc,
     };
     const err = validateAnnouncementInput(input);
     if (err) {
@@ -204,7 +233,7 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
               />
             </div>
             <div className="field">
-              <label htmlFor="ann-starts">Starts At</label>
+              <label htmlFor="ann-starts">Starts At ({localTimezoneLabel})</label>
               <input
                 id="ann-starts"
                 type="datetime-local"
@@ -213,7 +242,7 @@ export const AnnouncementsView: React.FC<AnnouncementsViewProps> = ({
               />
             </div>
             <div className="field">
-              <label htmlFor="ann-ends">Ends At (Optional)</label>
+              <label htmlFor="ann-ends">Ends At (Optional · {localTimezoneLabel})</label>
               <input
                 id="ann-ends"
                 type="datetime-local"

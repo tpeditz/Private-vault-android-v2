@@ -1,21 +1,25 @@
 package com.tpeditz.privatevault.v2.security
 
 import android.util.Log
+import com.tpeditz.privatevault.v2.BuildConfig
 
 /**
- * Defensive logging utility for PRIVATE VAULT V2.
- * Strictly guarantees that no sensitive secrets, master passwords, derived DEK bytes,
- * plaintext titles, notes, TOTP seeds, or user records are ever emitted to logcat.
+ * Privacy-safe diagnostic logging utility for PRIVATE VAULT V2.
+ * - Debug and info logs are suppressed in release builds (`!BuildConfig.DEBUG`).
+ * - Warning and error logs emit only sanitized metadata and exception class names in release
+ *   (never raw exception messages, credentials, DEK/KEK bytes, filenames, URIs, or emails).
  */
 object SafeVaultLogger {
 
     private const val TAG_PREFIX = "PrivateVaultV2:"
 
     fun d(tag: String, message: String) {
+        if (!BuildConfig.DEBUG) return
         runCatching { Log.d("$TAG_PREFIX$tag", sanitize(message)) }
     }
 
     fun i(tag: String, message: String) {
+        if (!BuildConfig.DEBUG) return
         runCatching { Log.i("$TAG_PREFIX$tag", sanitize(message)) }
     }
 
@@ -40,14 +44,20 @@ object SafeVaultLogger {
     }
 
     private fun sanitizeException(t: Throwable): String {
-        val exName = t.javaClass.simpleName
+        val exName = t.javaClass.simpleName.ifBlank { "Exception" }
+        if (!BuildConfig.DEBUG) {
+            return exName
+        }
         val msg = t.message?.let { sanitize(it) } ?: "No message"
         return "$exName: $msg"
     }
 
-    private fun sanitize(raw: String): String {
+    internal fun sanitize(raw: String): String {
         return raw
-            .replace(Regex("(?i)(password|secret|key|dek|kek|token|pin|seed)=[^&\\s]+"), "$1=[REDACTED]")
+            .replace(Regex("(?i)(password|secret|key|dek|kek|token|pin|seed|apikey)=[^&\\s]+"), "$1=[REDACTED]")
             .replace(Regex("(?i)(bearer\\s+)[a-zA-Z0-9_\\-\\.]+"), "$1[REDACTED]")
+            .replace(Regex("(content|file)://\\S+"), "$1://[REDACTED]")
+            .replace(Regex("[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}"), "[REDACTED_EMAIL]")
+            .replace(Regex("https?://[^\\s?]+\\?\\S+"), "[REDACTED_URL]")
     }
 }

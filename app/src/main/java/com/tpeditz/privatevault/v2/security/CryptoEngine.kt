@@ -260,24 +260,33 @@ object CryptoEngine {
         recordId: String,
         schemaVersion: Int = RECORD_SCHEMA_VERSION
     ): ByteArray {
+        require(recordId.isNotBlank()) { "Record ID must not be blank for AAD binding." }
         val aadString = "PV1-REC|slot=$vaultSlot|id=$recordId|ver=$schemaVersion"
         return aadString.toByteArray(StandardCharsets.UTF_8)
     }
 
-    fun buildRecordAad(
+    /**
+     * Strict typed record AAD builder that cryptographically binds [recordType] into GCM authentication.
+     * Existing DB records continue using [buildRecordAad] for full schema v1 compatibility.
+     */
+    fun buildRecordAadWithType(
+        vaultSlot: Int,
         recordId: String,
-        recordType: String = "",
-        schemaVersion: Int = RECORD_SCHEMA_VERSION,
-        slotId: Int = 0
-    ): ByteArray = buildRecordAad(slotId, recordId, schemaVersion)
+        recordType: String,
+        schemaVersion: Int = RECORD_SCHEMA_VERSION
+    ): ByteArray {
+        require(recordId.isNotBlank()) { "Record ID must not be blank for AAD binding." }
+        require(recordType.isNotBlank()) { "Record type must not be blank for typed AAD binding." }
+        val aadString = "PV1-REC|slot=$vaultSlot|id=$recordId|ver=$schemaVersion|type=$recordType"
+        return aadString.toByteArray(StandardCharsets.UTF_8)
+    }
 
     fun buildBackupAad(
         schemaVersion: Int,
-        params: KdfParams = KdfParams(),
-        kdfParams: KdfParams = params
+        kdfParams: KdfParams
     ): ByteArray {
-        val effective = if (params != KdfParams()) params else kdfParams
-        val aadString = "PV1-BACKUP|ver=$schemaVersion|alg=${effective.algorithm}|m=${effective.memoryKb}|t=${effective.iterations}|p=${effective.parallelism}"
+        kdfParams.validateBounds()
+        val aadString = "PV1-BACKUP|ver=$schemaVersion|alg=${kdfParams.algorithm}|m=${kdfParams.memoryKb}|t=${kdfParams.iterations}|p=${kdfParams.parallelism}"
         return aadString.toByteArray(StandardCharsets.UTF_8)
     }
 
@@ -301,23 +310,41 @@ object CryptoEngine {
         return decryptAesGcm(keyBytes, nonce, ciphertext, aad)
     }
 
-    private fun deriveSlotNonce(slotId: Int): ByteArray {
-        val n = ByteArray(NONCE_BYTES)
-        n[0] = 'P'.code.toByte()
-        n[1] = 'V'.code.toByte()
-        n[2] = slotId.toByte()
-        return n
+    data class WrappedEnvelopeWithMetadata(
+        val ciphertext: ByteArray,
+        val nonce: ByteArray,
+        val kdfParams: KdfParams
+    ) {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is WrappedEnvelopeWithMetadata) return false
+            return ciphertext.contentEquals(other.ciphertext) &&
+                nonce.contentEquals(other.nonce) &&
+                kdfParams == other.kdfParams
+        }
+
+        override fun hashCode(): Int {
+            var result = ciphertext.contentHashCode()
+            result = 31 * result + nonce.contentHashCode()
+            result = 31 * result + kdfParams.hashCode()
+            return result
+        }
     }
 
+    /**
+     * Wraps [dek] into an AES-256-GCM envelope using caller-supplied [nonce] and [kdfParams]
+     * so every decryption parameter is retained explicitly alongside the ciphertext.
+     */
     fun wrapEnvelope(
         dek: ByteArray,
         kek: ByteArray,
         slotId: Int,
+        nonce: ByteArray,
+        kdfParams: KdfParams,
         slotRoleFlag: Byte = SLOT_ROLE_ACTIVE,
-        decoyPolicyFlag: Byte = DECOY_POLICY_DISABLED,
-        nonce: ByteArray = deriveSlotNonce(slotId),
-        kdfParams: KdfParams = KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
+        decoyPolicyFlag: Byte = DECOY_POLICY_DISABLED
     ): ByteArray {
+        kdfParams.validateBounds()
         val payload = UnwrappedEnvelopePayload(
             slotRoleFlag = slotRoleFlag,
             decoyPolicyFlag = decoyPolicyFlag,
@@ -328,17 +355,55 @@ object CryptoEngine {
         return wrapEnvelopePayload(kek, nonce, slotId, ENVELOPE_VERSION, kdfParams, payload)
     }
 
+    /**
+     * Convenience wrapper that generates a fresh random 12-byte GCM nonce and returns it
+     * together with the ciphertext and KDF metadata so callers always retain decryption metadata.
+     */
+    fun wrapEnvelopeWithMetadata(
+        dek: ByteArray,
+        kek: ByteArray,
+        slotId: Int,
+        slotRoleFlag: Byte = SLOT_ROLE_ACTIVE,
+        decoyPolicyFlag: Byte = DECOY_POLICY_DISABLED,
+        kdfParams: KdfParams = KdfParams()
+    ): WrappedEnvelopeWithMetadata {
+        val nonce = generateNonce()
+        val ciphertext = wrapEnvelope(
+            dek = dek,
+            kek = kek,
+            slotId = slotId,
+            nonce = nonce,
+            kdfParams = kdfParams,
+            slotRoleFlag = slotRoleFlag,
+            decoyPolicyFlag = decoyPolicyFlag
+        )
+        return WrappedEnvelopeWithMetadata(ciphertext = ciphertext, nonce = nonce, kdfParams = kdfParams)
+    }
+
     fun unwrapEnvelope(
         wrappedEnvelopeCiphertext: ByteArray,
         kek: ByteArray,
         slotId: Int,
-        nonce: ByteArray = deriveSlotNonce(slotId),
-        kdfParams: KdfParams = KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
+        nonce: ByteArray,
+        kdfParams: KdfParams
     ): ByteArray {
+        kdfParams.validateBounds()
         val unwrapped = unwrapEnvelopePayloadOrNull(kek, nonce, slotId, ENVELOPE_VERSION, kdfParams, wrappedEnvelopeCiphertext)
             ?: throw AEADBadTagException("Authentication tag mismatch or invalid envelope")
         return unwrapped.dekBytes
     }
+
+    fun unwrapEnvelope(
+        wrapped: WrappedEnvelopeWithMetadata,
+        kek: ByteArray,
+        slotId: Int
+    ): ByteArray = unwrapEnvelope(
+        wrappedEnvelopeCiphertext = wrapped.ciphertext,
+        kek = kek,
+        slotId = slotId,
+        nonce = wrapped.nonce,
+        kdfParams = wrapped.kdfParams
+    )
 
     /**
      * Packs and encrypts the 56-byte inner envelope structure into a 72-byte AES-256-GCM ciphertext.

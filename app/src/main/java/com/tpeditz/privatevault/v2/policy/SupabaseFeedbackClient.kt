@@ -1,6 +1,7 @@
 package com.tpeditz.privatevault.v2.policy
 
 import com.tpeditz.privatevault.v2.BuildConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -22,7 +23,8 @@ class SupabaseFeedbackClient(
     private val supabaseUrl: String = BuildConfig.SUPABASE_URL,
     private val publishableKey: String = BuildConfig.SUPABASE_PUBLISHABLE_KEY,
     private val buildFeedbackEnabled: Boolean = BuildConfig.FEEDBACK_SUBMISSION_ENABLED,
-    private val client: OkHttpClient = defaultHttpClient()
+    private val client: OkHttpClient = defaultHttpClient(),
+    private val allowLoopbackHttpForTesting: Boolean = false
 ) {
 
     sealed class SubmitResult {
@@ -56,9 +58,15 @@ class SupabaseFeedbackClient(
             )
         }
 
+        if (publishableKey.isBlank()) {
+            return@withContext SubmitResult.Rejected("Feedback service is not configured.")
+        }
         val baseUrl = supabaseUrl.trim().trimEnd('/').toHttpUrlOrNull()
             ?: return@withContext SubmitResult.Rejected("Unable to connect. Please try again.")
-        if (baseUrl.scheme != "https") {
+        val isLoopbackTestUrl = allowLoopbackHttpForTesting &&
+            baseUrl.scheme == "http" &&
+            (baseUrl.host == "127.0.0.1" || baseUrl.host == "localhost")
+        if (baseUrl.scheme != "https" && !isLoopbackTestUrl) {
             return@withContext SubmitResult.Rejected("Secure HTTPS connection required.")
         }
 
@@ -86,7 +94,13 @@ class SupabaseFeedbackClient(
 
         return@withContext try {
             client.newCall(request).execute().use { resp ->
-                val rawResp = resp.body?.string().orEmpty()
+                val body = resp.body
+                val rawResp = if (body != null) {
+                    val source = body.source()
+                    source.request(MAX_RESPONSE_BYTES + 1)
+                    val byteCount = minOf(source.buffer.size, MAX_RESPONSE_BYTES)
+                    source.buffer.clone().readString(byteCount, Charsets.UTF_8)
+                } else ""
                 val parsed = runCatching { JSONObject(rawResp) }.getOrNull()
                 when {
                     resp.isSuccessful -> SubmitResult.Accepted(
@@ -106,17 +120,21 @@ class SupabaseFeedbackClient(
                             ?: "Could not accept feedback. Check your entry and try again."
                     )
 
-                    else -> SubmitResult.Rejected("Unable to connect. Please try again.")
+                    else -> SubmitResult.Rejected("Feedback service is temporarily unavailable. Your draft was kept.")
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: IOException) {
-            SubmitResult.NetworkError("Unable to connect. Please try again.")
+            SubmitResult.NetworkError("Unable to connect. Your draft was kept — please try again.")
         } catch (_: Exception) {
-            SubmitResult.NetworkError("Unable to connect. Please try again.")
+            SubmitResult.NetworkError("Unable to connect. Your draft was kept — please try again.")
         }
     }
 
     companion object {
+        private const val MAX_RESPONSE_BYTES = 512L * 1024L
+
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)

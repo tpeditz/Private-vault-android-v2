@@ -241,7 +241,9 @@ object CloudBackupScheduler {
     }
 
     fun clearPendingSnapshotBlocking(context: Context) {
-        runCatching { File(context.filesDir, PENDING_DIR_NAME).deleteRecursively() }
+        kotlinx.coroutines.runBlocking {
+            clearPendingSnapshots(context)
+        }
     }
 
     fun buildConstraints(wifiOnly: Boolean): Constraints {

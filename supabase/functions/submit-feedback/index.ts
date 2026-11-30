@@ -2,16 +2,21 @@
 // Intentionally un-deployed pending independent security review. Never logs IP or message contents.
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import { validateFeedbackInput } from "../_shared/releaseValidation.ts";
+import {
+  MAX_FEEDBACK_BODY_BYTES,
+  PayloadTooLargeError,
+  extractClientRateLimitKey,
+  parseBoundedJsonBody,
+  resolveFeedbackCors,
+  validateFeedbackInput,
+} from "../_shared/releaseValidation.ts";
 
-function jsonResponse(status: number, body: unknown): Response {
+function jsonResponse(status: number, body: unknown, cors: HeadersInit): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
+      ...cors,
       "Content-Type": "application/json; charset=utf-8",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "POST, OPTIONS",
-      "Access-Control-Allow-Headers": "content-type",
     },
   });
 }
@@ -25,32 +30,44 @@ async function sha256Hex(input: string): Promise<string> {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response(null, { status: 204 });
-  if (req.method !== "POST") return jsonResponse(405, { error: "Method not allowed" });
+  const corsResolution = resolveFeedbackCors(req.headers.get("origin"));
+  const cors = corsResolution.headers;
+  if (!corsResolution.allowed) {
+    return jsonResponse(403, { error: "Origin not permitted." }, cors);
+  }
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  if (req.method !== "POST") return jsonResponse(405, { error: "Method not allowed" }, cors);
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const pepper = Deno.env.get("FEEDBACK_RATE_PEPPER") ?? "private-vault-feedback-bucket-v1";
-  if (!supabaseUrl || !serviceKey) {
-    return jsonResponse(500, { error: "Feedback service unavailable." });
+  const pepper = Deno.env.get("FEEDBACK_RATE_PEPPER")?.trim() ?? "";
+  if (!supabaseUrl || !serviceKey || !pepper) {
+    return jsonResponse(503, { error: "Feedback service unavailable." }, cors);
   }
 
   let parsedBody: unknown;
   try {
-    parsedBody = await req.json();
-  } catch {
-    return jsonResponse(400, { error: "Invalid JSON payload." });
+    parsedBody = await parseBoundedJsonBody(req, MAX_FEEDBACK_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return jsonResponse(413, { error: err.message }, cors);
+    }
+    return jsonResponse(400, { error: "Invalid JSON payload." }, cors);
   }
 
   let cleanInput;
   try {
     cleanInput = validateFeedbackInput(parsedBody);
   } catch (err) {
-    return jsonResponse(400, { error: err instanceof Error ? err.message : "Invalid feedback payload." });
+    return jsonResponse(
+      400,
+      { error: err instanceof Error ? err.message : "Invalid feedback payload." },
+      cors,
+    );
   }
 
-  const forwarded = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
-  const rateBucket = await sha256Hex(`${pepper}:${forwarded}`);
+  const clientIpKey = extractClientRateLimitKey(req.headers);
+  const rateBucket = await sha256Hex(`${pepper}:${clientIpKey}`);
 
   const adminClient = createClient(supabaseUrl, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
@@ -66,9 +83,15 @@ Deno.serve(async (req: Request) => {
   });
 
   if (error) {
-    const status = error.message.includes("disabled") ? 403 : error.message.includes("Rate limit") ? 429 : 400;
-    return jsonResponse(status, { error: error.message });
+    const msg = error.message ?? "";
+    if (msg.includes("disabled")) {
+      return jsonResponse(403, { error: "Feedback submission is currently disabled." }, cors);
+    }
+    if (msg.includes("Rate limit")) {
+      return jsonResponse(429, { error: "Too many feedback messages sent recently. Please try again later." }, cors);
+    }
+    return jsonResponse(400, { error: "Could not accept feedback submission." }, cors);
   }
 
-  return jsonResponse(201, { accepted: true, feedback_id: data });
+  return jsonResponse(201, { accepted: true, feedback_id: data }, cors);
 });

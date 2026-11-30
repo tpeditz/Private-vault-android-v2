@@ -79,7 +79,7 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
       <div className="panel">
         <h2>Admin Authentication &amp; MFA Security</h2>
         <p className="muted" style={{ marginTop: 4 }}>
-          Public GitHub Pages hosts only static frontend files. Access to operational data requires a Supabase Auth account listed in <code>public.admin_roles</code> with verified TOTP MFA (<strong>AAL2</strong>).
+          Static web hosting serves only the frontend files. Access to operational data requires a Supabase Auth account listed in <code>public.admin_roles</code> with verified TOTP MFA (<strong>AAL2</strong>).
         </p>
 
         {errorMsg && <div className="notice error" style={{ marginBottom: 14 }}>{errorMsg}</div>}
@@ -186,7 +186,22 @@ export const SecurityView: React.FC<SecurityViewProps> = ({
             )}
 
             <div>
-              <button type="button" className="btn danger" onClick={onSignOut} disabled={busy}>
+              <button
+                type="button"
+                className="btn danger"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setErrorMsg(null);
+                  try {
+                    await onSignOut();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : "Sign out failed.");
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
                 Sign Out
               </button>
             </div>
