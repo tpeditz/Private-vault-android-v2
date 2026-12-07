@@ -17,18 +17,63 @@ import org.junit.Test
 class FeedbackValidationTest {
 
     @Test
-    fun feedbackBuildFlagRemainsDisabledPendingEdgeDeployment() {
-        assertFalse(BuildConfig.FEEDBACK_SUBMISSION_ENABLED)
-        val state = PolicyFeedbackState(
-            isSupportedByBuild = BuildConfig.FEEDBACK_SUBMISSION_ENABLED,
+    fun feedbackPolicyStateHonorsBuildFlagServerFlagAndMaintenance() {
+        val disabledByBuild = PolicyFeedbackState(
+            isSupportedByBuild = false,
             isEnabledByServer = true,
             isMaintenanceActive = false
         )
-        assertFalse(state.isSubmissionAllowed)
-        assertEquals(
-            "Feedback submission is disabled pending server endpoint deployment.",
-            state.disabledReason
+        assertFalse(disabledByBuild.isSubmissionAllowed)
+        assertEquals("Feedback is currently unavailable.", disabledByBuild.disabledReason)
+
+        val disabledByServer = PolicyFeedbackState(
+            isSupportedByBuild = true,
+            isEnabledByServer = false,
+            isMaintenanceActive = false
         )
+        assertFalse(disabledByServer.isSubmissionAllowed)
+
+        val disabledByMaintenance = PolicyFeedbackState(
+            isSupportedByBuild = true,
+            isEnabledByServer = true,
+            isMaintenanceActive = true
+        )
+        assertFalse(disabledByMaintenance.isSubmissionAllowed)
+
+        val enabled = PolicyFeedbackState(
+            isSupportedByBuild = true,
+            isEnabledByServer = true,
+            isMaintenanceActive = false
+        )
+        assertTrue(enabled.isSubmissionAllowed)
+        assertEquals(null, enabled.disabledReason)
+    }
+
+    @Test
+    fun disabledClientMakesZeroNetworkRequests() = runBlocking {
+        var requestCount = 0
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                requestCount++
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(201)
+                    .message("Created")
+                    .body("{\"accepted\":true,\"feedback_id\":\"fb-should-not-happen\"}".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val sender = SupabaseFeedbackClient(
+            supabaseUrl = "https://lszjacrrqthhdapzvjok.supabase.co",
+            publishableKey = "sb_publishable_test",
+            buildFeedbackEnabled = false,
+            client = client
+        )
+        val result = sender.submitFeedback("bug", "Test message", null, consentChecked = true)
+        assertTrue(result is SupabaseFeedbackClient.SubmitResult.Rejected)
+        assertEquals(0, requestCount)
     }
 
     @Test
@@ -65,17 +110,26 @@ class FeedbackValidationTest {
     @Test
     fun feedbackClientSendsZeroTelemetryAndHandlesRateLimitsCleanly() = runBlocking {
         var capturedPayload: JSONObject? = null
+        var capturedApiKey: String? = null
+        var capturedAuthHeader: String? = null
+        var capturedOriginHeader: String? = null
+        var capturedContentType: String? = null
         val client = OkHttpClient.Builder()
             .addInterceptor { chain ->
+                val req = chain.request()
+                capturedApiKey = req.header("apikey")
+                capturedAuthHeader = req.header("Authorization")
+                capturedOriginHeader = req.header("Origin")
+                capturedContentType = req.body?.contentType()?.toString()
                 val buf = Buffer()
-                chain.request().body!!.writeTo(buf)
+                req.body!!.writeTo(buf)
                 capturedPayload = JSONObject(buf.readUtf8())
                 Response.Builder()
-                    .request(chain.request())
+                    .request(req)
                     .protocol(Protocol.HTTP_1_1)
                     .code(201)
                     .message("Created")
-                    .body("{\"accepted\":true,\"feedback_id\":\"fb-123\"}".toResponseBody("application/json".toMediaType()))
+                    .body("{\"accepted\":true,\"feedback_id\":\"550e8400-e29b-41d4-a716-446655440000\"}".toResponseBody("application/json".toMediaType()))
                     .build()
             }
             .build()
@@ -95,9 +149,43 @@ class FeedbackValidationTest {
             appVersion = "2.1.0"
         )
         assertTrue(ok is SupabaseFeedbackClient.SubmitResult.Accepted)
-        assertEquals("fb-123", (ok as SupabaseFeedbackClient.SubmitResult.Accepted).feedbackId)
+        assertEquals("550e8400-e29b-41d4-a716-446655440000", (ok as SupabaseFeedbackClient.SubmitResult.Accepted).feedbackId)
+        assertEquals("sb_publishable_test", capturedApiKey)
+        assertEquals(null, capturedAuthHeader)
+        assertEquals(null, capturedOriginHeader)
+        assertTrue(capturedContentType?.contains("application/json") == true)
         assertEquals(setOf("category", "message", "app_version", "consent"), capturedPayload!!.keys().asSequence().toSet())
         assertTrue(capturedPayload!!.getBoolean("consent"))
+
+        // Malformed, missing, wrong-type, or rejected receipt payloads must NOT succeed
+        val invalidBodies = listOf(
+            "{\"ok\":true}",
+            "{\"accepted\":true,\"feedback_id\":\"fb-123\"}",
+            "{\"accepted\":true,\"feedback_id\":\"\"}",
+            "{\"accepted\":true}",
+            "{\"accepted\":\"true\",\"feedback_id\":\"550e8400-e29b-41d4-a716-446655440000\"}",
+            "{\"accepted\":true,\"feedback_id\":12345}",
+            "{\"accepted\":false,\"feedback_id\":\"550e8400-e29b-41d4-a716-446655440000\"}"
+        )
+        for (badBody in invalidBodies) {
+            val res = SupabaseFeedbackClient(
+                supabaseUrl = "https://lszjacrrqthhdapzvjok.supabase.co",
+                publishableKey = "sb_publishable_test",
+                buildFeedbackEnabled = true,
+                client = OkHttpClient.Builder()
+                    .addInterceptor { chain ->
+                        Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(201)
+                            .message("Created")
+                            .body(badBody.toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                    .build()
+            ).submitFeedback("bug", "Message", null, true)
+            assertTrue("Expected Rejected for $badBody", res is SupabaseFeedbackClient.SubmitResult.Rejected)
+        }
 
         // Verify 429 rate-limit response produces clean plain-English error
         val rateLimited = SupabaseFeedbackClient(

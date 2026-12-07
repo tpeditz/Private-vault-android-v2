@@ -958,58 +958,135 @@ class VaultRepository(
         }
     }
 
+    private fun unwrapEnvelopeWithLegacyFallback(
+        passwordChars: CharArray,
+        envelope: VaultEnvelopeEntity
+    ): CryptoEngine.UnwrappedEnvelopePayload? {
+        val params = CryptoEngine.KdfParams(
+            algorithm = envelope.kdfAlgorithm,
+            memoryKb = envelope.kdfMemoryKb,
+            iterations = envelope.kdfIterations,
+            parallelism = envelope.kdfParallelism
+        )
+        var kek: ByteArray? = null
+        return try {
+            kek = CryptoEngine.deriveKeyArgon2id(
+                passwordChars = passwordChars,
+                salt = envelope.kdfSalt,
+                params = params,
+                normalizeUnicodeNfc = true
+            )
+            var payload = CryptoEngine.unwrapEnvelopePayloadOrNull(
+                kekBytes = kek,
+                nonce = envelope.envelopeNonce,
+                slotId = envelope.slotId,
+                envelopeVersion = envelope.envelopeVersion,
+                params = params,
+                wrappedCiphertext = envelope.wrappedPayloadCiphertext
+            )
+            if (payload == null && CryptoEngine.hasDistinctLegacyNonNfcForm(passwordChars)) {
+                Arrays.fill(kek, 0.toByte())
+                kek = CryptoEngine.deriveKeyArgon2id(
+                    passwordChars = passwordChars,
+                    salt = envelope.kdfSalt,
+                    params = params,
+                    normalizeUnicodeNfc = false
+                )
+                payload = CryptoEngine.unwrapEnvelopePayloadOrNull(
+                    kekBytes = kek,
+                    nonce = envelope.envelopeNonce,
+                    slotId = envelope.slotId,
+                    envelopeVersion = envelope.envelopeVersion,
+                    params = params,
+                    wrappedCiphertext = envelope.wrappedPayloadCiphertext
+                )
+            }
+            payload
+        } finally {
+            kek?.let { Arrays.fill(it, 0.toByte()) }
+        }
+    }
+
     /**
      * Provisions Decoy Mode (Slot 1) after verifying Slot 0 password.
      */
     suspend fun provisionDecoyVault(
         primaryPasswordChars: CharArray,
-        decoyPasswordChars: CharArray
+        decoyPasswordChars: CharArray,
+        expectedSessionId: Long? = null
     ): Boolean = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
             kdfMutex.withLock {
                 val activeSession = sessionManager.requireUnlockedSession()
+                if (expectedSessionId != null) {
+                    require(activeSession.sessionId == expectedSessionId) { "Vault session changed." }
+                }
                 require(activeSession.slotId == VaultSessionManager.REAL_SLOT) { "Unlock the main vault to manage security settings." }
                 val policy = PasswordPolicy.validateNewPassword(decoyPasswordChars, "Decoy password")
                 require(policy.isValid) { policy.errorMessage ?: "Invalid decoy password." }
                 require(!primaryPasswordChars.contentEquals(decoyPasswordChars) &&
                     java.text.Normalizer.normalize(String(primaryPasswordChars), java.text.Normalizer.Form.NFC) !=
-                    java.text.Normalizer.normalize(String(decoyPasswordChars), java.text.Normalizer.Form.NFC)) { "Choose a different decoy password." }
+                    java.text.Normalizer.normalize(String(decoyPasswordChars), java.text.Normalizer.Form.NFC)) { "Choose a different vault password." }
             val realEnv = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT) ?: return@withLock false
             val decoyEnv = dao.getEnvelopeForSlot(VaultSessionManager.DECOY_SLOT) ?: return@withLock false
 
-            // Verify primary password first
+            // Ensure the proposed decoy password does not match the primary vault envelope (including legacy non-NFC).
+            val collisionWithReal = unwrapEnvelopeWithLegacyFallback(decoyPasswordChars, realEnv)
+            if (collisionWithReal != null) {
+                collisionWithReal.wipe()
+                throw IllegalArgumentException("Choose a different vault password.")
+            }
+
+            // Verify primary password first (supporting legacy non-NFC passwords too)
             val realParams = CryptoEngine.KdfParams(
                 algorithm = realEnv.kdfAlgorithm,
                 memoryKb = realEnv.kdfMemoryKb,
                 iterations = realEnv.kdfIterations,
                 parallelism = realEnv.kdfParallelism
             )
-            val realKek = CryptoEngine.deriveKeyArgon2id(primaryPasswordChars, realEnv.kdfSalt, realParams)
-            val realPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
+            var realPayload = unwrapEnvelopeWithLegacyFallback(primaryPasswordChars, realEnv)
+            if (realPayload == null || !realPayload.isActiveVault) {
+                realPayload?.wipe()
+                return@withLock false
+            }
+            val realKek = CryptoEngine.deriveKeyArgon2id(
+                passwordChars = primaryPasswordChars,
+                salt = realEnv.kdfSalt,
+                params = realParams,
+                normalizeUnicodeNfc = true
+            )
+            val useLegacyNonNfc = CryptoEngine.unwrapEnvelopePayloadOrNull(
                 kekBytes = realKek,
                 nonce = realEnv.envelopeNonce,
                 slotId = VaultSessionManager.REAL_SLOT,
                 envelopeVersion = realEnv.envelopeVersion,
                 params = realParams,
                 wrappedCiphertext = realEnv.wrappedPayloadCiphertext
-            )
-            if (realPayload == null) {
+            ) == null
+            if (useLegacyNonNfc) {
                 Arrays.fill(realKek, 0.toByte())
-                return@withLock false
             }
+            val effectiveRealKek = if (useLegacyNonNfc) {
+                CryptoEngine.deriveKeyArgon2id(
+                    passwordChars = primaryPasswordChars,
+                    salt = realEnv.kdfSalt,
+                    params = realParams,
+                    normalizeUnicodeNfc = false
+                )
+            } else realKek
 
             // Update Slot 0 envelope to set decoyPolicyFlag = 1 and clear biometric
             val updatedRealPayload = realPayload.copy(decoyPolicyFlag = CryptoEngine.DECOY_POLICY_ENABLED)
             val newRealNonce = CryptoEngine.generateNonce()
             val newWrappedReal = CryptoEngine.wrapEnvelopePayload(
-                kekBytes = realKek,
+                kekBytes = effectiveRealKek,
                 nonce = newRealNonce,
                 slotId = VaultSessionManager.REAL_SLOT,
                 envelopeVersion = realEnv.envelopeVersion,
                 params = realParams,
                 payload = updatedRealPayload
             )
-            Arrays.fill(realKek, 0.toByte())
+            Arrays.fill(effectiveRealKek, 0.toByte())
             realPayload.wipe()
 
             val updatedRealEnv = realEnv.copy(
@@ -1088,6 +1165,7 @@ class VaultRepository(
             }
             Arrays.fill(decoyDek, 0.toByte())
 
+            require(sessionManager.requireUnlockedSession().sessionId == activeSession.sessionId) { "Vault session changed." }
             dao.provisionOrResetDecoyAtomically(
                 updatedRealEnvelope = updatedRealEnv,
                 updatedDecoyEnvelope = updatedDecoyEnv,
@@ -1104,10 +1182,16 @@ class VaultRepository(
     /**
      * Disables Decoy Mode and wipes Slot 1 records atomically.
      */
-    suspend fun disableDecoyVault(primaryPasswordChars: CharArray): Boolean = withContext(Dispatchers.IO) {
+    suspend fun disableDecoyVault(
+        primaryPasswordChars: CharArray,
+        expectedSessionId: Long? = null
+    ): Boolean = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
             kdfMutex.withLock {
                 val activeSession = sessionManager.requireUnlockedSession()
+                if (expectedSessionId != null) {
+                    require(activeSession.sessionId == expectedSessionId) { "Vault session changed." }
+                }
                 require(activeSession.slotId == VaultSessionManager.REAL_SLOT) { "Unlock the main vault to manage security settings." }
             val realEnv = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT) ?: return@withLock false
             val decoyEnv = dao.getEnvelopeForSlot(VaultSessionManager.DECOY_SLOT) ?: return@withLock false
@@ -1190,6 +1274,7 @@ class VaultRepository(
                 }
             }
 
+            require(sessionManager.requireUnlockedSession().sessionId == activeSession.sessionId) { "Vault session changed." }
             dao.disableDecoyAtomically(
                 updatedRealEnvelope = updatedRealEnv,
                 dummyDecoyEnvelope = updatedDecoyEnv,
@@ -1429,15 +1514,69 @@ class VaultRepository(
     }
 
     /**
+     * Permanently deletes a Note or Credential only if the persisted, authenticated record
+     * in the originating session's slot matches [expectedClass] and currently has `isTrashed == true`.
+     * Returns `false` if the record is missing, unreadable, wrong-type, or no longer in Trash.
+     */
+    suspend fun deleteTrashedNoteOrCredential(
+        itemId: String,
+        expectedClass: kotlin.reflect.KClass<out VaultItem>,
+        expectedSessionId: Long? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        vaultMutationMutex.withLock {
+            val session = sessionManager.requireUnlockedSession()
+            if (expectedSessionId != null && session.sessionId != expectedSessionId) {
+                throw IllegalStateException("Vault session changed before delete completed.")
+            }
+            val entity = dao.getRecordById(session.slotId, itemId) ?: return@withLock false
+            val dek = session.borrowDekCopy()
+            var plaintext: ByteArray? = null
+            try {
+                val aad = CryptoEngine.buildRecordAad(
+                    vaultSlot = session.slotId,
+                    recordId = entity.recordId,
+                    schemaVersion = entity.schemaVersion
+                )
+                plaintext = runCatching {
+                    CryptoEngine.decryptAesGcm(dek, entity.nonce, entity.ciphertext, aad)
+                }.getOrNull() ?: return@withLock false
+                val decoded = runCatching { VaultRecordCodec.decode(plaintext) }.getOrNull()
+                    ?: return@withLock false
+                val isExpectedAndTrashed = when {
+                    expectedClass == NoteRecord::class && decoded is NoteRecord -> decoded.isTrashed
+                    expectedClass == CredentialRecord::class && decoded is CredentialRecord -> decoded.isTrashed
+                    else -> false
+                }
+                if (!isExpectedAndTrashed) {
+                    return@withLock false
+                }
+                val currentSession = sessionManager.requireUnlockedSession()
+                if (currentSession.sessionId != session.sessionId ||
+                    (expectedSessionId != null && currentSession.sessionId != expectedSessionId)
+                ) {
+                    throw IllegalStateException("Vault session changed before delete completed.")
+                }
+                dao.deleteRecord(session.slotId, itemId)
+                true
+            } finally {
+                Arrays.fill(dek, 0.toByte())
+                plaintext?.let { Arrays.fill(it, 0.toByte()) }
+            }
+        }
+    }
+
+    /**
      * Imports visual media (photo or video) from Storage Access Framework Uri, encrypting chunks with
      * authenticated AES-256-GCM and verifying every single chunk before committing to database.
      */
     suspend fun importVisualMediaFromUri(
         uri: Uri,
+        expectedSessionId: Long? = null,
         onProgress: (processedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): MediaRecord = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
         val session = sessionManager.requireUnlockedSession()
+        require(expectedSessionId == null || session.sessionId == expectedSessionId) { "Vault session changed." }
         val slotId = session.slotId
 
         var fileName = "media_${System.currentTimeMillis()}"
@@ -1666,10 +1805,12 @@ class VaultRepository(
      */
     suspend fun importDocumentFromUri(
         uri: Uri,
+        expectedSessionId: Long? = null,
         onProgress: (processedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
     ): DocumentRecord = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
         val session = sessionManager.requireUnlockedSession()
+        require(expectedSessionId == null || session.sessionId == expectedSessionId) { "Vault session changed." }
         val slotId = session.slotId
 
         var fileName = "document_${System.currentTimeMillis()}"
@@ -2009,6 +2150,50 @@ class VaultRepository(
                 encryptedFile = docFile,
                 outputStream = outputStream,
                 mediaId = documentRecord.id,
+                vaultSlot = session.slotId,
+                fileMediaKey = fileKey,
+                isCancelled = {
+                    val active = sessionManager.getActiveSession()
+                    val coroutineActive = callerContext[kotlinx.coroutines.Job]?.isCancelled != true
+                    isCancelled() || !coroutineActive || active == null || active.sessionId != session.sessionId || active.isWiped
+                }
+            )
+            val postActive = sessionManager.getActiveSession()
+            require(postActive != null && postActive.sessionId == session.sessionId && !postActive.isWiped) {
+                "Vault session changed."
+            }
+            written
+        } finally {
+            Arrays.fill(fileKey, 0.toByte())
+        }
+    }
+
+    /**
+     * Streams decrypted photo or video chunks directly into a user-selected `OutputStream`,
+     * keeping only a single chunk in RAM and verifying active-session ownership.
+     */
+    suspend fun exportDecryptedMediaToStream(
+        mediaRecord: MediaRecord,
+        outputStream: OutputStream,
+        expectedSessionId: Long? = null,
+        isCancelled: () -> Boolean = { false }
+    ): Long = withContext(Dispatchers.IO) {
+        val session = sessionManager.requireUnlockedSession()
+        require(expectedSessionId == null || session.sessionId == expectedSessionId) { "Vault session changed." }
+        val callerContext = currentCoroutineContext()
+        val mediaEntity = dao.getMediaFileEntity(session.slotId, mediaRecord.id)
+        val mediaFile = if (mediaEntity != null) {
+            File(filesDir, mediaEntity.relativeMediaPath)
+        } else {
+            File(filesDir, "media/${mediaRecord.id}.pvmedia")
+        }
+        require(mediaFile.exists()) { "Encrypted media file not found on disk." }
+        val fileKey = Base64.decode(mediaRecord.fileMediaKeyBase64)
+        try {
+            val written = StreamingMediaCryptoEngine.decryptMediaFileToStream(
+                encryptedFile = mediaFile,
+                outputStream = outputStream,
+                mediaId = mediaRecord.id,
                 vaultSlot = session.slotId,
                 fileMediaKey = fileKey,
                 isCancelled = {
@@ -3222,42 +3407,46 @@ class VaultRepository(
 
     suspend fun changeMasterPassword(
         currentPasswordChars: CharArray,
-        newPasswordChars: CharArray
+        newPasswordChars: CharArray,
+        expectedSessionId: Long? = null
     ): Boolean = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
             kdfMutex.withLock {
-                val policy = PasswordPolicy.validateNewPassword(newPasswordChars, "Master password")
-                require(policy.isValid) { policy.errorMessage ?: "Invalid new master password." }
-                val session = sessionManager.getActiveSession()
-                    ?: throw IllegalStateException("Vault is locked.")
-                require(session.slotId == VaultSessionManager.REAL_SLOT) { "Cannot change master password from decoy session." }
+                val policy = PasswordPolicy.validateNewPassword(newPasswordChars, "Vault password")
+                require(policy.isValid) { policy.errorMessage ?: "Invalid new password." }
+                val session = sessionManager.requireUnlockedSession()
+                if (expectedSessionId != null) {
+                    require(session.sessionId == expectedSessionId) { "Vault session changed." }
+                }
+                val activeSessionId = session.sessionId
+                val targetSlot = session.slotId
 
-        val envelope = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT)
+        val envelope = dao.getEnvelopeForSlot(targetSlot)
             ?: throw IllegalStateException("Envelope not found.")
 
-        val kdfParams = CryptoEngine.KdfParams(
-            algorithm = CryptoEngine.KDF_ALGORITHM_ARGON2ID,
-            memoryKb = envelope.kdfMemoryKb,
-            iterations = envelope.kdfIterations,
-            parallelism = envelope.kdfParallelism
-        )
-        val currentKek = CryptoEngine.deriveKeyArgon2id(
-            passwordChars = currentPasswordChars,
-            salt = envelope.kdfSalt,
-            params = kdfParams,
-            normalizeUnicodeNfc = true
-        )
-        val unwrappedPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
-            kekBytes = currentKek,
-            nonce = envelope.envelopeNonce,
-            slotId = VaultSessionManager.REAL_SLOT,
-            envelopeVersion = envelope.envelopeVersion,
-            params = kdfParams,
-            wrappedCiphertext = envelope.wrappedPayloadCiphertext
-        )
-        Arrays.fill(currentKek, 0.toByte())
-        if (unwrappedPayload == null) {
+        val unwrappedPayload = unwrapEnvelopeWithLegacyFallback(currentPasswordChars, envelope)
+        if (unwrappedPayload == null || !unwrappedPayload.isActiveVault) {
+            unwrappedPayload?.wipe()
             return@withContext false
+        }
+
+        // Prevent password collisions with the opposite active vault in either direction.
+        val oppositeSlot = if (targetSlot == VaultSessionManager.REAL_SLOT) {
+            VaultSessionManager.DECOY_SLOT
+        } else {
+            VaultSessionManager.REAL_SLOT
+        }
+        val oppositeEnvelope = dao.getEnvelopeForSlot(oppositeSlot)
+        if (oppositeEnvelope != null) {
+            val oppositePayload = unwrapEnvelopeWithLegacyFallback(newPasswordChars, oppositeEnvelope)
+            if (oppositePayload != null) {
+                val isOppositeActive = oppositePayload.isActiveVault
+                oppositePayload.wipe()
+                if (isOppositeActive) {
+                    unwrappedPayload.wipe()
+                    throw IllegalArgumentException("Choose a different vault password.")
+                }
+            }
         }
 
         try {
@@ -3276,13 +3465,14 @@ class VaultRepository(
             val newWrappedCiphertext = CryptoEngine.wrapEnvelopePayload(
                 kekBytes = newKek,
                 nonce = newNonce,
-                slotId = VaultSessionManager.REAL_SLOT,
+                slotId = targetSlot,
                 envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
                 params = newKdfParams,
                 payload = updatedPayload
             )
             Arrays.fill(newKek, 0.toByte())
 
+            require(sessionManager.requireUnlockedSession().sessionId == activeSessionId) { "Vault session changed." }
             val updatedEnvelope = envelope.copy(
                 envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
                 kdfAlgorithm = CryptoEngine.KDF_ALGORITHM_ARGON2ID,
@@ -3296,7 +3486,9 @@ class VaultRepository(
                 biometricWrappedDek = null
             )
             dao.upsertEnvelope(updatedEnvelope)
-            BiometricKeystoreManager.deleteBiometricKey()
+            if (targetSlot == VaultSessionManager.REAL_SLOT) {
+                BiometricKeystoreManager.deleteBiometricKey()
+            }
             true
         } finally {
             unwrappedPayload.wipe()

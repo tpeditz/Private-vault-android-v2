@@ -41,12 +41,12 @@ enum class RestoreMode {
 }
 
 enum class BackupExportScope(val label: String) {
-    ALL_DATA("All Vault Data (Up to 2 GB)"),
-    NOTES_PASSWORDS_LINKS("Notes, Passwords & Links"),
-    NOTES_ONLY("Notes Only"),
-    PASSWORDS_ONLY("Passwords Only"),
-    MEDIA_ONLY("Media Only (Photos & Videos)"),
-    DOCUMENTS_ONLY("Documents Only")
+    ALL_DATA("All vault data"),
+    NOTES_PASSWORDS_LINKS("Notes, passwords & links"),
+    NOTES_ONLY("Notes only"),
+    PASSWORDS_ONLY("Passwords only"),
+    MEDIA_ONLY("Photos & videos only"),
+    DOCUMENTS_ONLY("Documents only")
 }
 
 data class BackupPayload(

@@ -308,15 +308,7 @@ data class PolicyFeedbackState(
         get() = isSupportedByBuild && isEnabledByServer && !isMaintenanceActive
 
     val disabledReason: String?
-        get() = when {
-            !isSupportedByBuild ->
-                "Feedback submission is disabled pending server endpoint deployment."
-            !isEnabledByServer ->
-                "Feedback submission is currently disabled by administrator policy."
-            isMaintenanceActive ->
-                "Feedback submission is paused during online maintenance."
-            else -> null
-        }
+        get() = if (isSubmissionAllowed) null else "Feedback is currently unavailable."
 }
 
 data class FeedbackDraftValidation(

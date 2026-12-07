@@ -1,7 +1,7 @@
 package com.tpeditz.privatevault.v2.ui.screens
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,14 +11,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
@@ -29,13 +35,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -48,11 +57,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -62,11 +81,12 @@ import com.tpeditz.privatevault.v2.data.RestoreMode
 import com.tpeditz.privatevault.v2.security.OfflinePasswordStrengthEstimator
 import com.tpeditz.privatevault.v2.security.PasswordPolicy
 import com.tpeditz.privatevault.v2.ui.VaultUiState
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun BackupRestoreScreen(
     uiState: VaultUiState,
@@ -77,6 +97,7 @@ fun BackupRestoreScreen(
     onBack: () -> Unit
 ) {
     var selectedScope by remember { mutableStateOf(BackupExportScope.ALL_DATA) }
+    var scopeMenuExpanded by remember { mutableStateOf(false) }
     var backupPassword by remember { mutableStateOf("") }
     var confirmBackupPassword by remember { mutableStateOf("") }
     var isBackupPwdVisible by remember { mutableStateOf(false) }
@@ -84,8 +105,57 @@ fun BackupRestoreScreen(
 
     var restorePassword by remember { mutableStateOf("") }
     var isRestorePwdVisible by remember { mutableStateOf(false) }
+    var restoreInputError by remember { mutableStateOf<String?>(null) }
 
     var showReplaceConfirmDialog by remember { mutableStateOf(false) }
+    var showBackupInfoDialog by remember { mutableStateOf(false) }
+
+    val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val confirmFocusRequester = remember { FocusRequester() }
+    val setPwdBringIntoView = remember { BringIntoViewRequester() }
+    val confirmPwdBringIntoView = remember { BringIntoViewRequester() }
+    val restorePwdBringIntoView = remember { BringIntoViewRequester() }
+
+    val submitCreateBackup: () -> Unit = {
+        val validation = PasswordPolicy.validateNewPassword(backupPassword, confirmBackupPassword, "Backup password")
+        if (!validation.isValid) {
+            exportError = validation.errorMessage
+        } else {
+            focusManager.clearFocus()
+            val pwdChars = backupPassword.toCharArray()
+            backupPassword = ""
+            confirmBackupPassword = ""
+            onTriggerCreateBackupDocument(selectedScope, pwdChars)
+        }
+    }
+
+    val submitChooseBackup: () -> Unit = {
+        if (restorePassword.isEmpty()) {
+            restoreInputError = "Enter your restore backup password first."
+        } else {
+            focusManager.clearFocus()
+            val pwdChars = restorePassword.toCharArray()
+            restorePassword = ""
+            onTriggerOpenBackupDocument(pwdChars)
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(uiState.isUnlocked) {
+        if (!uiState.isUnlocked) {
+            backupPassword = ""
+            confirmBackupPassword = ""
+            restorePassword = ""
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            backupPassword = ""
+            confirmBackupPassword = ""
+            restorePassword = ""
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -94,6 +164,11 @@ fun BackupRestoreScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showBackupInfoDialog = true }) {
+                        Icon(Icons.Default.Info, contentDescription = "Backup info and limits")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -106,6 +181,7 @@ fun BackupRestoreScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .imePadding()
                 .background(MaterialTheme.colorScheme.background),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -153,10 +229,15 @@ fun BackupRestoreScreen(
 
             // Export Section
             item {
-                Text("Create Portable Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Create Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() }
+                )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Backs up the currently unlocked vault into an encrypted .pvault file (up to 2 GB). You can restore this file on another device with its password.",
+                    "Save the currently unlocked vault into an encrypted .pvault file so you can restore it on another device.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -167,24 +248,46 @@ fun BackupRestoreScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Select Export Scope", fontWeight = FontWeight.SemiBold)
-                        BackupExportScope.values().forEach { scope ->
-                            Row(
+                        ExposedDropdownMenuBox(
+                            expanded = scopeMenuExpanded,
+                            onExpandedChange = { scopeMenuExpanded = !scopeMenuExpanded },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = selectedScope.label,
+                                onValueChange = {},
+                                readOnly = true,
+                                label = { Text("Backup scope") },
+                                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = scopeMenuExpanded) },
+                                colors = ExposedDropdownMenuDefaults.outlinedTextFieldColors(),
                                 modifier = Modifier
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                                     .fillMaxWidth()
-                                    .clickable { selectedScope = scope }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .semantics {
+                                        contentDescription = "Backup scope: ${selectedScope.label}"
+                                    }
+                            )
+                            ExposedDropdownMenu(
+                                expanded = scopeMenuExpanded,
+                                onDismissRequest = { scopeMenuExpanded = false }
                             ) {
-                                FilterChip(
-                                    selected = selectedScope == scope,
-                                    onClick = { selectedScope = scope },
-                                    label = { Text(scope.label) }
-                                )
+                                BackupExportScope.values().forEach { scopeOption ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = scopeOption.label,
+                                                fontWeight = if (scopeOption == selectedScope) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            selectedScope = scopeOption
+                                            scopeMenuExpanded = false
+                                        }
+                                    )
+                                }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(4.dp))
                         OutlinedTextField(
                             value = backupPassword,
                             onValueChange = {
@@ -201,13 +304,27 @@ fun BackupRestoreScreen(
                                 }
                             },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Next
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { confirmFocusRequester.requestFocus() }
+                            ),
                             visualTransformation = if (isBackupPwdVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
                                 IconButton(onClick = { isBackupPwdVisible = !isBackupPwdVisible }) {
-                                    Icon(if (isBackupPwdVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = "Toggle password visibility")
+                                    Icon(
+                                        if (isBackupPwdVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (isBackupPwdVisible) "Hide backup password" else "Show backup password"
+                                    )
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(setPwdBringIntoView)
+                                .onFocusEvent { if (it.isFocused) coroutineScope.launch { setPwdBringIntoView.bringIntoView() } }
                         )
 
                         OutlinedTextField(
@@ -218,28 +335,42 @@ fun BackupRestoreScreen(
                             },
                             label = { Text("Confirm Backup Password") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { submitCreateBackup() }
+                            ),
                             visualTransformation = if (isBackupPwdVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth()
+                            trailingIcon = {
+                                IconButton(onClick = { isBackupPwdVisible = !isBackupPwdVisible }) {
+                                    Icon(
+                                        if (isBackupPwdVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (isBackupPwdVisible) "Hide confirm backup password" else "Show confirm backup password"
+                                    )
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(confirmFocusRequester)
+                                .bringIntoViewRequester(confirmPwdBringIntoView)
+                                .onFocusEvent { if (it.isFocused) coroutineScope.launch { confirmPwdBringIntoView.bringIntoView() } }
                         )
 
-                        if (exportError != null) {
-                            Text(exportError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        val displayedExportError = exportError ?: uiState.activeErrorMessage
+                        if (displayedExportError != null) {
+                            Text(displayedExportError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
 
                         Button(
-                            onClick = {
-                                val validation = PasswordPolicy.validateNewPassword(backupPassword, confirmBackupPassword, "Backup password")
-                                if (!validation.isValid) {
-                                    exportError = validation.errorMessage
-                                } else {
-                                    onTriggerCreateBackupDocument(selectedScope, backupPassword.toCharArray())
-                                }
-                            },
+                            onClick = submitCreateBackup,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Back Up Now")
+                            Text("Create Backup")
                         }
                     }
                 }
@@ -247,10 +378,15 @@ fun BackupRestoreScreen(
 
             // Restore Section
             item {
-                Text("Restore Backup", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Restore Backup",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.semantics { heading() }
+                )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Restore records and media from a .pvault file (supports Private Vault V2/V3 and Legacy V1 backups).",
+                    "Restore records and media from an encrypted .pvault backup file.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -263,29 +399,49 @@ fun BackupRestoreScreen(
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
                             value = restorePassword,
-                            onValueChange = { restorePassword = it },
-                            label = { Text("Backup Password") },
+                            onValueChange = {
+                                restorePassword = it
+                                restoreInputError = null
+                            },
+                            label = { Text("Restore Backup Password") },
+                            supportingText = {
+                                Text("Enter the password used when this backup file was created.")
+                            },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { submitChooseBackup() }
+                            ),
                             visualTransformation = if (isRestorePwdVisible) VisualTransformation.None else PasswordVisualTransformation(),
                             trailingIcon = {
                                 IconButton(onClick = { isRestorePwdVisible = !isRestorePwdVisible }) {
-                                    Icon(if (isRestorePwdVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null)
+                                    Icon(
+                                        if (isRestorePwdVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (isRestorePwdVisible) "Hide restore password" else "Show restore password"
+                                    )
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bringIntoViewRequester(restorePwdBringIntoView)
+                                .onFocusEvent { if (it.isFocused) coroutineScope.launch { restorePwdBringIntoView.bringIntoView() } }
                         )
 
+                        if (restoreInputError != null) {
+                            Text(restoreInputError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+
                         Button(
-                            onClick = {
-                                if (restorePassword.isNotEmpty()) {
-                                    onTriggerOpenBackupDocument(restorePassword.toCharArray())
-                                }
-                            },
+                            onClick = submitChooseBackup,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Select .pvault File to Restore")
+                            Text("Choose Backup File")
                         }
                     }
                 }
@@ -366,6 +522,25 @@ fun BackupRestoreScreen(
                 }
             }
         }
+    }
+
+    if (showBackupInfoDialog) {
+        AlertDialog(
+            onDismissRequest = { showBackupInfoDialog = false },
+            title = { Text("Backup Info & Formats") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("• Maximum backup size: 2 GiB per .pvault file. If your vault is larger, choose a smaller backup scope such as Notes, passwords & links, Documents only, or Photos & videos only.")
+                    Text("• Supported restore formats: Private Vault V2/V3 streaming .pvault backups and Legacy V1 .pvault backups.")
+                    Text("• Backups are encrypted with the password you set. Keep your backup password safe; it cannot be recovered if lost.")
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBackupInfoDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
     }
 
     val dialogPayload = uiState.pendingRestorePayload

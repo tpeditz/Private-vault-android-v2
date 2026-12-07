@@ -304,16 +304,18 @@ fun SetupVaultScreen(
 fun UnlockVaultScreen(
     isLoading: Boolean,
     isBiometricAvailable: Boolean,
+    lockoutRemainingSeconds: Int = 0,
     onUnlockWithPassword: (CharArray, (Boolean, String?) -> Unit) -> Unit,
     onUnlockWithBiometric: () -> Unit
 ) {
     var password by remember { mutableStateOf("") }
     var isPasswordVisible by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    val isLockedOut = lockoutRemainingSeconds > 0
 
     val focusManager = LocalFocusManager.current
     val submitUnlock: () -> Unit = {
-        if (password.isNotEmpty()) {
+        if (password.isNotEmpty() && !isLockedOut) {
             val chars = password.toCharArray()
             onUnlockWithPassword(chars) { success, err ->
                 if (!success) {
@@ -373,6 +375,7 @@ fun UnlockVaultScreen(
                     errorMessage = null
                 },
                 label = { Text("Vault Password") },
+                enabled = !isLoading && !isLockedOut,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -382,7 +385,7 @@ fun UnlockVaultScreen(
                 keyboardActions = KeyboardActions(
                     onDone = {
                         focusManager.clearFocus()
-                        if (!isLoading) submitUnlock()
+                        if (!isLoading && !isLockedOut) submitUnlock()
                     }
                 ),
                 visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -397,10 +400,15 @@ fun UnlockVaultScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (errorMessage != null) {
+            val displayedError = if (isLockedOut) {
+                "Too many failed attempts. Try again in ${lockoutRemainingSeconds}s."
+            } else {
+                errorMessage
+            }
+            if (displayedError != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = errorMessage!!,
+                    text = displayedError,
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -411,12 +419,12 @@ fun UnlockVaultScreen(
             Button(
                 onClick = submitUnlock,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !isLoading
+                enabled = !isLoading && !isLockedOut
             ) {
                 if (isLoading) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("Unlock")
+                    Text(if (isLockedOut) "Locked (${lockoutRemainingSeconds}s)" else "Unlock")
                 }
             }
 
@@ -424,6 +432,7 @@ fun UnlockVaultScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 OutlinedButton(
                     onClick = onUnlockWithBiometric,
+                    enabled = !isLoading && !isLockedOut,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Fingerprint, contentDescription = null)

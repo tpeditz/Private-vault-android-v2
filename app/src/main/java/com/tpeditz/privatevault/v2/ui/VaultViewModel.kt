@@ -96,7 +96,11 @@ class VaultViewModel(
     val otaState = otaUpdateManager.otaState
     private var currentStagedRestore: StagedBackupRestore? = null
     private var totpTickerJob: Job? = null
+    private var lockoutTickerJob: Job? = null
     private var activeBackupJob: Job? = null
+    private var activeBulkJob: Job? = null
+    private val bulkOpSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var activeBulkOpId: Long = 0L
     private var loadItemsJob: Job? = null
     @Volatile private var cachedAutoLockTimeoutSeconds: Int = 0
     @Volatile private var cachedLockOnScreenOff = true
@@ -152,6 +156,7 @@ class VaultViewModel(
                 when (session) {
                     is VaultSessionManager.SessionState.Unlocked -> {
                         if (lastActiveSessionId != session.sessionId) {
+                            activeBulkJob?.cancel()
                             clearVolatileThumbnailCache()
                             loadItemsJob?.cancel()
                             _uiState.update { it.copy(notes = emptyList(), credentials = emptyList(), media = emptyList(),
@@ -159,7 +164,9 @@ class VaultViewModel(
                                 authenticators = emptyList(), pendingSharedText = null, connectedGoogleEmail = "",
                                 autoCloudBackupEnabled = false, autoCloudBackupKeyConfigured = false,
                                 isCloudRecoveryPasswordLegacyShort = false, lastCloudBackupEpochMs = 0L,
-                                lastCloudBackupStatusMessage = null, privacyMetrics = PrivacyHealthMetrics()) }
+                                lastCloudBackupStatusMessage = null, privacyMetrics = PrivacyHealthMetrics(),
+                                selectionScope = SelectionScope.NONE, selectedIds = emptySet(), selectionSessionId = null,
+                                bulkProgress = null) }
                         }
                         if (lastActiveSessionId != null && lastActiveSessionId != session.sessionId) {
                             checklistSaveCoordinator.clearSessionState()
@@ -169,11 +176,14 @@ class VaultViewModel(
                             clearPendingRestore()
                         }
                         lastActiveSessionId = session.sessionId
+                        lockoutTickerJob?.cancel()
+                        lockoutTickerJob = null
                         _uiState.update {
                             it.copy(
                                 isUnlocked = true,
                                 activeSlotId = session.slotId,
-                                isDecoyPolicyConfigured = session.isDecoyConfiguredInRealVault
+                                isDecoyPolicyConfigured = session.isDecoyConfiguredInRealVault,
+                                lockoutRemainingSeconds = 0
                             )
                         }
                         loadActiveVaultItems()
@@ -186,6 +196,7 @@ class VaultViewModel(
                         _sessionDismissedRepeatAnnouncementIds.value = emptySet()
                         checklistSaveCoordinator.clearSessionState()
                         pendingAutoPrepareJob?.cancel()
+                        activeBulkJob?.cancel()
                         clearVolatileThumbnailCache()
                         loadItemsJob?.cancel()
                         cancelBackup()
@@ -228,9 +239,14 @@ class VaultViewModel(
                                 filterArchivedOnly = false,
                                 filterTrashOnly = false,
                                 filterWeakPasswordsOnly = false,
-                                filterReusedPasswordsOnly = false
+                                filterReusedPasswordsOnly = false,
+                                selectionScope = SelectionScope.NONE,
+                                selectedIds = emptySet(),
+                                selectionSessionId = null,
+                                bulkProgress = null
                             )
                         }
+                        refreshLockoutState()
                     }
                 }
             }
@@ -408,21 +424,268 @@ class VaultViewModel(
 
     fun navigateToTab(tab: PrimaryTab) {
         _uiState.update {
-            it.copy(currentTab = tab, currentSecondary = SecondaryDestination.None)
+            it.copy(
+                currentTab = tab,
+                currentSecondary = SecondaryDestination.None,
+                selectionScope = SelectionScope.NONE,
+                selectedIds = emptySet(),
+                selectionSessionId = null
+            )
         }
     }
 
     fun navigateToSecondary(destination: SecondaryDestination) {
-        _uiState.update { it.copy(currentSecondary = destination) }
+        _uiState.update {
+            it.copy(
+                currentSecondary = destination,
+                selectionScope = SelectionScope.NONE,
+                selectedIds = emptySet(),
+                selectionSessionId = null
+            )
+        }
     }
 
     fun navigateBack(): Boolean {
-        val current = _uiState.value.currentSecondary
+        val state = _uiState.value
+        if (state.selectionScope != SelectionScope.NONE) {
+            clearSelection()
+            return true
+        }
+        val current = state.currentSecondary
         return if (current !is SecondaryDestination.None) {
             _uiState.update { it.copy(currentSecondary = SecondaryDestination.None) }
             true
         } else {
             false
+        }
+    }
+
+    // ============================================================================================
+    // Multi-Select, Bulk Delete & Export (D1-D3)
+    // ============================================================================================
+
+    fun enterSelectionMode(scope: SelectionScope, initialId: String? = null) {
+        val sid = sessionManager.getCurrentSessionId() ?: return
+        if (scope == SelectionScope.NONE) return
+        _uiState.update {
+            it.copy(
+                selectionScope = scope,
+                selectedIds = if (initialId != null) setOf(initialId) else emptySet(),
+                selectionSessionId = sid
+            )
+        }
+    }
+
+    fun toggleSelection(scope: SelectionScope, id: String) {
+        val sid = sessionManager.getCurrentSessionId() ?: return
+        _uiState.update { state ->
+            if (state.selectionScope != scope || state.selectionSessionId != sid) {
+                state.copy(
+                    selectionScope = scope,
+                    selectedIds = setOf(id),
+                    selectionSessionId = sid
+                )
+            } else {
+                val updated = if (state.selectedIds.contains(id)) {
+                    state.selectedIds - id
+                } else {
+                    state.selectedIds + id
+                }
+                state.copy(selectedIds = updated)
+            }
+        }
+    }
+
+    fun selectAllInScope(scope: SelectionScope, visibleIds: List<String>) {
+        val sid = sessionManager.getCurrentSessionId() ?: return
+        if (scope == SelectionScope.NONE) return
+        _uiState.update { state ->
+            val targetSet = visibleIds.toSet()
+            val allAlreadySelected = targetSet.isNotEmpty() && state.selectionScope == scope &&
+                state.selectionSessionId == sid && state.selectedIds.containsAll(targetSet)
+            state.copy(
+                selectionScope = scope,
+                selectedIds = if (allAlreadySelected) emptySet() else targetSet,
+                selectionSessionId = sid
+            )
+        }
+    }
+
+    fun currentSessionId(): Long? = sessionManager.getCurrentSessionId()
+
+    fun narrowSelectionToVisible(scope: SelectionScope, visibleIds: Set<String>) {
+        _uiState.update { state ->
+            if (state.selectionScope != scope) return@update state
+            val narrowed = state.selectedIds.filterTo(LinkedHashSet()) { visibleIds.contains(it) }
+            if (narrowed.size == state.selectedIds.size) return@update state
+            if (narrowed.isEmpty()) {
+                state.copy(
+                    selectionScope = SelectionScope.NONE,
+                    selectedIds = emptySet(),
+                    selectionSessionId = null
+                )
+            } else {
+                state.copy(selectedIds = narrowed)
+            }
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update {
+            it.copy(
+                selectionScope = SelectionScope.NONE,
+                selectedIds = emptySet(),
+                selectionSessionId = null
+            )
+        }
+    }
+
+    fun cancelBulkOperation() {
+        activeBulkJob?.cancel()
+    }
+
+    fun deleteSelectedItems(
+        scope: SelectionScope,
+        ids: List<String>,
+        permanent: Boolean,
+        onComplete: (deleted: Int, failed: Int, message: String) -> Unit
+    ) {
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        val state = _uiState.value
+        if (expectedSessionId == null || state.selectionSessionId != expectedSessionId || state.selectionScope != scope) {
+            clearSelection()
+            onComplete(0, ids.size, "Vault session changed. Selection cleared.")
+            return
+        }
+        val validIds = when (scope) {
+            SelectionScope.NOTES -> state.notes.map { it.id }.toSet()
+            SelectionScope.PASSWORDS -> state.credentials.map { it.id }.toSet()
+            SelectionScope.PHOTOS_VIDEOS -> state.media.map { it.id }.toSet()
+            SelectionScope.DOCUMENTS -> state.documents.map { it.id }.toSet()
+            SelectionScope.SECURE_LINKS -> state.secureLinks.map { it.id }.toSet()
+            SelectionScope.NONE -> emptySet()
+        }
+        val targets = ids.distinct().filter { validIds.contains(it) }
+        if (targets.isEmpty()) {
+            clearSelection()
+            onComplete(0, 0, "No valid items selected.")
+            return
+        }
+        val opId = bulkOpSeq.incrementAndGet()
+        activeBulkOpId = opId
+        activeBulkJob?.cancel()
+        activeBulkJob = viewModelScope.launch(Dispatchers.IO) {
+            var deleted = 0
+            var failed = 0
+            var movedToTrash = false
+            try {
+                for ((idx, id) in targets.withIndex()) {
+                    ensureActive()
+                    if (sessionManager.getCurrentSessionId() != expectedSessionId || activeBulkOpId != opId) {
+                        throw CancellationException("Vault session changed.")
+                    }
+                    _uiState.update {
+                        if (activeBulkOpId == opId) {
+                            it.copy(bulkProgress = BulkProgressState("Deleting selected items...", idx + 1, targets.size))
+                        } else it
+                    }
+                    try {
+                        when (scope) {
+                            SelectionScope.NOTES -> {
+                                val note = _uiState.value.notes.firstOrNull { it.id == id }
+                                when {
+                                    note == null -> failed++
+                                    permanent && note.isTrashed -> {
+                                        val removed = repository.deleteTrashedNoteOrCredential(
+                                            itemId = id,
+                                            expectedClass = NoteRecord::class,
+                                            expectedSessionId = expectedSessionId
+                                        )
+                                        if (removed) deleted++ else failed++
+                                    }
+                                    !permanent && !note.isTrashed -> {
+                                        movedToTrash = true
+                                        repository.saveItem(
+                                            note.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()),
+                                            expectedSessionId = expectedSessionId
+                                        )
+                                        deleted++
+                                    }
+                                    else -> failed++
+                                }
+                            }
+                            SelectionScope.PASSWORDS -> {
+                                val cred = _uiState.value.credentials.firstOrNull { it.id == id }
+                                when {
+                                    cred == null -> failed++
+                                    permanent && cred.isTrashed -> {
+                                        val removed = repository.deleteTrashedNoteOrCredential(
+                                            itemId = id,
+                                            expectedClass = CredentialRecord::class,
+                                            expectedSessionId = expectedSessionId
+                                        )
+                                        if (removed) deleted++ else failed++
+                                    }
+                                    !permanent && !cred.isTrashed -> {
+                                        movedToTrash = true
+                                        repository.saveItem(
+                                            cred.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()),
+                                            expectedSessionId = expectedSessionId
+                                        )
+                                        deleted++
+                                    }
+                                    else -> failed++
+                                }
+                            }
+                            SelectionScope.PHOTOS_VIDEOS -> {
+                                if (_uiState.value.media.any { it.id == id }) {
+                                    repository.deleteItem(id, expectedSessionId = expectedSessionId)
+                                    deleted++
+                                } else failed++
+                            }
+                            SelectionScope.DOCUMENTS -> {
+                                if (_uiState.value.documents.any { it.id == id }) {
+                                    repository.deleteItem(id, expectedSessionId = expectedSessionId)
+                                    deleted++
+                                } else failed++
+                            }
+                            SelectionScope.SECURE_LINKS -> {
+                                if (_uiState.value.secureLinks.any { it.id == id }) {
+                                    repository.deleteItem(id, expectedSessionId = expectedSessionId)
+                                    deleted++
+                                } else failed++
+                            }
+                            SelectionScope.NONE -> Unit
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+            } catch (_: CancellationException) {
+                // Cancelled mid-batch; already-deleted items remain deleted and remaining items stay intact.
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    if (sessionManager.getCurrentSessionId() == expectedSessionId) {
+                        loadActiveVaultItems()
+                    }
+                    if (activeBulkOpId == opId) {
+                        clearSelection()
+                        _uiState.update { it.copy(bulkProgress = null) }
+                    }
+                    val summary = when {
+                        deleted == 0 && failed > 0 -> "Could not delete selected items."
+                        movedToTrash && failed == 0 -> "Moved $deleted item(s) to Trash."
+                        movedToTrash -> "Moved $deleted item(s) to Trash ($failed failed)."
+                        failed == 0 -> "Permanently deleted $deleted item(s)."
+                        else -> "Permanently deleted $deleted item(s) ($failed failed)."
+                    }
+                    withContext(Dispatchers.Main) {
+                        onComplete(deleted, failed, summary)
+                    }
+                }
+            }
         }
     }
 
@@ -486,6 +749,45 @@ class VaultViewModel(
         }
     }
 
+    fun refreshLockoutState() {
+        viewModelScope.launch {
+            if (sessionManager.getActiveSession() != null) {
+                lockoutTickerJob?.cancel()
+                lockoutTickerJob = null
+                _uiState.update { it.copy(lockoutRemainingSeconds = 0) }
+                return@launch
+            }
+            val remaining = repository.getLockoutRemainingSeconds()
+            if (remaining > 0) {
+                startLockoutTicker(remaining)
+            } else {
+                lockoutTickerJob?.cancel()
+                lockoutTickerJob = null
+                _uiState.update { it.copy(lockoutRemainingSeconds = 0) }
+            }
+        }
+    }
+
+    private fun startLockoutTicker(initialSeconds: Int) {
+        val clamped = initialSeconds.coerceAtLeast(0)
+        if (clamped <= 0) {
+            lockoutTickerJob?.cancel()
+            lockoutTickerJob = null
+            _uiState.update { it.copy(lockoutRemainingSeconds = 0) }
+            return
+        }
+        lockoutTickerJob?.cancel()
+        _uiState.update { it.copy(lockoutRemainingSeconds = clamped) }
+        lockoutTickerJob = viewModelScope.launch {
+            var remaining = clamped
+            while (remaining > 0) {
+                delay(1000L)
+                remaining = repository.getLockoutRemainingSeconds()
+                _uiState.update { it.copy(lockoutRemainingSeconds = remaining) }
+            }
+        }
+    }
+
     fun unlockWithPassword(passwordChars: CharArray, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
@@ -493,10 +795,21 @@ class VaultViewModel(
                 val res = repository.unlockVault(passwordChars)
                 _uiState.update { it.copy(isLoading = false) }
                 when (res) {
-                    is AuthResult.Success -> onResult(true, null)
-                    is AuthResult.IncorrectPassword, is AuthResult.InvalidPassword -> onResult(false, "Incorrect master password.")
+                    is AuthResult.Success -> {
+                        lockoutTickerJob?.cancel()
+                        lockoutTickerJob = null
+                        _uiState.update { it.copy(lockoutRemainingSeconds = 0) }
+                        onResult(true, null)
+                    }
+                    is AuthResult.IncorrectPassword, is AuthResult.InvalidPassword -> {
+                        refreshLockoutState()
+                        onResult(false, "Incorrect master password.")
+                    }
                     is AuthResult.Error -> onResult(false, res.message)
-                    is AuthResult.LockedOut -> onResult(false, "Too many failed attempts. Try again in ${res.remainingSeconds}s.")
+                    is AuthResult.LockedOut -> {
+                        startLockoutTicker(res.remainingSeconds)
+                        onResult(false, "Too many failed attempts. Try again in ${res.remainingSeconds}s.")
+                    }
                 }
             } finally {
                 Arrays.fill(passwordChars, '\u0000')
@@ -591,11 +904,18 @@ class VaultViewModel(
             _uiState.update { it.copy(isLoading = false) }
             when (res) {
                 is com.tpeditz.privatevault.v2.data.AuthResult.Success -> {
+                    lockoutTickerJob?.cancel()
+                    lockoutTickerJob = null
+                    _uiState.update { it.copy(lockoutRemainingSeconds = 0) }
                     loadActiveVaultItems()
                     onResult(true, null)
                 }
+                is com.tpeditz.privatevault.v2.data.AuthResult.LockedOut -> {
+                    startLockoutTicker(res.remainingSeconds)
+                    onResult(false, "Too many failed attempts. Try again in ${res.remainingSeconds}s.")
+                }
                 is com.tpeditz.privatevault.v2.data.AuthResult.Error -> onResult(false, res.message)
-                else -> onResult(false, "Biometric authentication failed")
+                else -> onResult(false, "Biometric authentication failed. Please use your password.")
             }
         }
     }
@@ -805,7 +1125,11 @@ class VaultViewModel(
     fun deleteNote(noteId: String, permanent: Boolean = false) {
         launchSessionPinnedMutation { expectedSessionId ->
             if (permanent) {
-                repository.deleteItem(noteId, expectedSessionId = expectedSessionId)
+                repository.deleteTrashedNoteOrCredential(
+                    itemId = noteId,
+                    expectedClass = NoteRecord::class,
+                    expectedSessionId = expectedSessionId
+                )
             } else {
                 val note = _uiState.value.notes.find { it.id == noteId } ?: return@launchSessionPinnedMutation
                 repository.saveItem(
@@ -842,7 +1166,11 @@ class VaultViewModel(
     fun deleteCredential(id: String, permanent: Boolean = false) {
         launchSessionPinnedMutation { expectedSessionId ->
             if (permanent) {
-                repository.deleteItem(id, expectedSessionId = expectedSessionId)
+                repository.deleteTrashedNoteOrCredential(
+                    itemId = id,
+                    expectedClass = CredentialRecord::class,
+                    expectedSessionId = expectedSessionId
+                )
             } else {
                 val cred = _uiState.value.credentials.find { it.id == id } ?: return@launchSessionPinnedMutation
                 repository.saveItem(
@@ -1078,14 +1406,23 @@ class VaultViewModel(
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         onComplete: (Int, Int) -> Unit = { _, _ -> }
     ) {
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        if (expectedSessionId == null) {
+            onComplete(0, uris.size)
+            return
+        }
         viewModelScope.launch {
             var imported = 0
             var failed = 0
             val total = uris.size
             for ((index, uri) in uris.withIndex()) {
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    failed += (total - index)
+                    break
+                }
                 onProgress(index, total)
                 try {
-                    repository.importVisualMediaFromUri(uri)
+                    repository.importVisualMediaFromUri(uri, expectedSessionId = expectedSessionId)
                     imported++
                 } catch (e: CancellationException) {
                     throw e
@@ -1094,7 +1431,9 @@ class VaultViewModel(
                     failed++
                 }
             }
-            loadActiveVaultItems()
+            if (sessionManager.getCurrentSessionId() == expectedSessionId) {
+                loadActiveVaultItems()
+            }
             withContext(Dispatchers.Main) { onComplete(imported, failed) }
         }
     }
@@ -1104,14 +1443,23 @@ class VaultViewModel(
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         onComplete: (Int, Int) -> Unit = { _, _ -> }
     ) {
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        if (expectedSessionId == null) {
+            onComplete(0, uris.size)
+            return
+        }
         viewModelScope.launch {
             var imported = 0
             var failed = 0
             val total = uris.size
             for ((index, uri) in uris.withIndex()) {
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    failed += (total - index)
+                    break
+                }
                 onProgress(index, total)
                 try {
-                    repository.importDocumentFromUri(uri)
+                    repository.importDocumentFromUri(uri, expectedSessionId = expectedSessionId)
                     imported++
                 } catch (e: CancellationException) {
                     throw e
@@ -1120,8 +1468,211 @@ class VaultViewModel(
                     failed++
                 }
             }
-            loadActiveVaultItems()
+            if (sessionManager.getCurrentSessionId() == expectedSessionId) {
+                loadActiveVaultItems()
+            }
             withContext(Dispatchers.Main) { onComplete(imported, failed) }
+        }
+    }
+
+    suspend fun exportDecryptedMediaToStream(
+        mediaRecord: MediaRecord,
+        outputStream: OutputStream,
+        expectedSessionId: Long? = null,
+        isCancelled: () -> Boolean = { false }
+    ): Long {
+        val expectedId = expectedSessionId ?: sessionManager.getCurrentSessionId() ?: error("Unlock your vault first.")
+        return repository.exportDecryptedMediaToStream(
+            mediaRecord = mediaRecord,
+            outputStream = outputStream,
+            expectedSessionId = expectedId,
+            isCancelled = isCancelled
+        )
+    }
+
+    fun saveMediaListToGallery(
+        mediaList: List<MediaRecord>,
+        onComplete: (saved: Int, failed: Int, cancelled: Boolean) -> Unit
+    ) {
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        if (expectedSessionId == null || mediaList.isEmpty()) {
+            onComplete(0, mediaList.size, false)
+            return
+        }
+        val opId = bulkOpSeq.incrementAndGet()
+        activeBulkOpId = opId
+        activeBulkJob?.cancel()
+        activeBulkJob = viewModelScope.launch(Dispatchers.IO) {
+            var saved = 0
+            var failed = 0
+            var cancelled = false
+            try {
+                for ((idx, media) in mediaList.withIndex()) {
+                    ensureActive()
+                    if (sessionManager.getCurrentSessionId() != expectedSessionId || activeBulkOpId != opId) {
+                        throw CancellationException("Vault session changed.")
+                    }
+                    _uiState.update {
+                        if (activeBulkOpId == opId) {
+                            it.copy(bulkProgress = BulkProgressState("Saving to Gallery...", idx + 1, mediaList.size))
+                        } else it
+                    }
+                    try {
+                        val ok = VaultExportHelper.exportMediaToGallery(
+                            context = context,
+                            displayName = VaultExportHelper.resolveExportDisplayName(
+                                originalFileName = media.originalFileName,
+                                title = media.title,
+                                mimeType = media.mimeType,
+                                fallbackBase = if (media.mediaKind == com.tpeditz.privatevault.v2.data.MediaKind.VIDEO) "vault_video" else "vault_photo"
+                            ),
+                            mimeType = media.mimeType,
+                            mediaKind = media.mediaKind,
+                            expectedBytes = media.originalSizeBytes
+                        ) { os ->
+                            repository.exportDecryptedMediaToStream(
+                                mediaRecord = media,
+                                outputStream = os,
+                                expectedSessionId = expectedSessionId,
+                                isCancelled = { !isActive || sessionManager.getCurrentSessionId() != expectedSessionId }
+                            )
+                        }
+                        if (ok) saved++ else failed++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+            } catch (_: CancellationException) {
+                cancelled = true
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    if (activeBulkOpId == opId) {
+                        _uiState.update { it.copy(bulkProgress = null) }
+                        clearSelection()
+                    }
+                    withContext(Dispatchers.Main) {
+                        onComplete(saved, failed, cancelled)
+                    }
+                }
+            }
+        }
+    }
+
+    fun exportItemsToTree(
+        treeUri: Uri,
+        mediaList: List<MediaRecord> = emptyList(),
+        documentList: List<DocumentRecord> = emptyList(),
+        onComplete: (saved: Int, failed: Int, cancelled: Boolean) -> Unit
+    ) {
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        val total = mediaList.size + documentList.size
+        if (expectedSessionId == null || total == 0) {
+            onComplete(0, total, false)
+            return
+        }
+        val opId = bulkOpSeq.incrementAndGet()
+        activeBulkOpId = opId
+        activeBulkJob?.cancel()
+        activeBulkJob = viewModelScope.launch(Dispatchers.IO) {
+            var saved = 0
+            var failed = 0
+            var cancelled = false
+            try {
+                val existingNames = VaultExportHelper.queryTreeChildNames(context, treeUri)
+                var index = 0
+                for (media in mediaList) {
+                    ensureActive()
+                    if (sessionManager.getCurrentSessionId() != expectedSessionId || activeBulkOpId != opId) {
+                        throw CancellationException("Vault session changed.")
+                    }
+                    index++
+                    _uiState.update {
+                        if (activeBulkOpId == opId) {
+                            it.copy(bulkProgress = BulkProgressState("Exporting to Files...", index, total))
+                        } else it
+                    }
+                    try {
+                        val ok = VaultExportHelper.exportToSafTree(
+                            context = context,
+                            treeUri = treeUri,
+                            requestedName = VaultExportHelper.resolveExportDisplayName(
+                                originalFileName = media.originalFileName,
+                                title = media.title,
+                                mimeType = media.mimeType,
+                                fallbackBase = if (media.mediaKind == com.tpeditz.privatevault.v2.data.MediaKind.VIDEO) "vault_video" else "vault_photo"
+                            ),
+                            mimeType = media.mimeType,
+                            expectedBytes = media.originalSizeBytes,
+                            existingNames = existingNames
+                        ) { os ->
+                            repository.exportDecryptedMediaToStream(
+                                mediaRecord = media,
+                                outputStream = os,
+                                expectedSessionId = expectedSessionId,
+                                isCancelled = { !isActive || sessionManager.getCurrentSessionId() != expectedSessionId }
+                            )
+                        }
+                        if (ok) saved++ else failed++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+                for (doc in documentList) {
+                    ensureActive()
+                    if (sessionManager.getCurrentSessionId() != expectedSessionId || activeBulkOpId != opId) {
+                        throw CancellationException("Vault session changed.")
+                    }
+                    index++
+                    _uiState.update {
+                        if (activeBulkOpId == opId) {
+                            it.copy(bulkProgress = BulkProgressState("Exporting to Files...", index, total))
+                        } else it
+                    }
+                    try {
+                        val ok = VaultExportHelper.exportToSafTree(
+                            context = context,
+                            treeUri = treeUri,
+                            requestedName = VaultExportHelper.resolveExportDisplayName(
+                                originalFileName = doc.originalFileName,
+                                title = doc.title,
+                                mimeType = doc.mimeType,
+                                fallbackBase = "vault_document"
+                            ),
+                            mimeType = doc.mimeType,
+                            expectedBytes = doc.originalSizeBytes,
+                            existingNames = existingNames
+                        ) { os ->
+                            repository.exportDecryptedDocumentToStream(
+                                documentRecord = doc,
+                                outputStream = os,
+                                expectedSessionId = expectedSessionId,
+                                isCancelled = { !isActive || sessionManager.getCurrentSessionId() != expectedSessionId }
+                            )
+                        }
+                        if (ok) saved++ else failed++
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+            } catch (_: CancellationException) {
+                cancelled = true
+            } finally {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    if (activeBulkOpId == opId) {
+                        _uiState.update { it.copy(bulkProgress = null) }
+                        clearSelection()
+                    }
+                    withContext(Dispatchers.Main) {
+                        onComplete(saved, failed, cancelled)
+                    }
+                }
+            }
         }
     }
 
@@ -1179,13 +1730,14 @@ class VaultViewModel(
     suspend fun exportDecryptedDocumentToStream(
         documentRecord: DocumentRecord,
         outputStream: OutputStream,
+        expectedSessionId: Long? = null,
         isCancelled: () -> Boolean = { false }
     ): Long {
-        val expectedSessionId = sessionManager.getCurrentSessionId()
+        val resolvedSessionId = expectedSessionId ?: sessionManager.getCurrentSessionId()
         return repository.exportDecryptedDocumentToStream(
             documentRecord = documentRecord,
             outputStream = outputStream,
-            expectedSessionId = expectedSessionId,
+            expectedSessionId = resolvedSessionId,
             isCancelled = isCancelled
         )
     }
@@ -1278,9 +1830,11 @@ class VaultViewModel(
             val updateAvailable = currentOta is OtaState.UpdateAvailable ||
                 currentOta is OtaState.ReadyToInstall ||
                 currentOta is OtaState.NeedsUnknownSourcesPermission
+            val bioSupported = BiometricKeystoreManager.canAuthenticate(context)
             _uiState.update {
                 it.copy(
                     isBiometricsConfigured = actualBio,
+                    isBiometricSupported = bioSupported,
                     connectedGoogleEmail = if (realSessionId() != null) storedEmail else "",
                     autoCloudBackupKeyConfigured = hasRecoveryPwd && realSessionId() != null,
                     isCloudRecoveryPasswordLegacyShort = legacyShort && realSessionId() != null,
@@ -1310,9 +1864,24 @@ class VaultViewModel(
     }
 
     fun provisionDecoy(primaryPasswordChars: CharArray, decoyPasswordChars: CharArray, onComplete: ((Boolean, String?) -> Unit)? = null) {
+        val expectedSessionId = realSessionId()
+        if (expectedSessionId == null) {
+            primaryPasswordChars.fill('\u0000')
+            decoyPasswordChars.fill('\u0000')
+            onComplete?.invoke(false, "Unlock the main vault to manage security settings.")
+            return
+        }
         viewModelScope.launch {
             try {
-                val ok = repository.provisionDecoyVault(primaryPasswordChars, decoyPasswordChars)
+                val ok = repository.provisionDecoyVault(
+                    primaryPasswordChars = primaryPasswordChars,
+                    decoyPasswordChars = decoyPasswordChars,
+                    expectedSessionId = expectedSessionId
+                )
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    withContext(Dispatchers.Main) { onComplete?.invoke(false, "Vault session changed. Please try again.") }
+                    return@launch
+                }
                 if (ok) {
                     preferencesRepository.clearBiometricPreferences()
                     _uiState.update {
@@ -1336,9 +1905,22 @@ class VaultViewModel(
     }
 
     fun disableDecoy(primaryPasswordChars: CharArray, onComplete: ((Boolean) -> Unit)? = null) {
+        val expectedSessionId = realSessionId()
+        if (expectedSessionId == null) {
+            Arrays.fill(primaryPasswordChars, '\u0000')
+            onComplete?.invoke(false)
+            return
+        }
         viewModelScope.launch {
             try {
-                val ok = repository.disableDecoyVault(primaryPasswordChars)
+                val ok = repository.disableDecoyVault(
+                    primaryPasswordChars = primaryPasswordChars,
+                    expectedSessionId = expectedSessionId
+                )
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    withContext(Dispatchers.Main) { onComplete?.invoke(false) }
+                    return@launch
+                }
                 loadActiveVaultItems()
                 withContext(Dispatchers.Main) { onComplete?.invoke(ok) }
             } catch (e: CancellationException) {
@@ -2044,7 +2626,7 @@ class VaultViewModel(
         fun completeCurrent(success: Boolean, message: String?) {
             deliverCurrentOperationResult(opId, activeBackupOpId) { onComplete(success, message) }
         }
-        _uiState.update { it.copy(isLoading = true, backupProgressRatio = null, backupStatusMessage = "Preparing backup...") }
+        _uiState.update { it.copy(isLoading = true, backupProgressRatio = null, backupStatusMessage = "Preparing backup...", activeErrorMessage = null) }
         activeBackupJob = viewModelScope.launch(Dispatchers.IO) {
             var exportCompleted = false
             try {
@@ -2098,6 +2680,7 @@ class VaultViewModel(
                                 isLoading = false,
                                 backupProgressRatio = 1f,
                                 backupStatusMessage = "Backup complete",
+                                activeErrorMessage = null,
                                 activeSnackbarMessage = "Backup saved successfully."
                             )
                         }
@@ -2606,7 +3189,15 @@ class VaultViewModel(
         newPasswordChars: CharArray,
         onComplete: (Boolean, String?) -> Unit
     ) {
-        val policy = PasswordPolicy.validateNewPassword(newPasswordChars, "Master password")
+        val expectedSessionId = sessionManager.getCurrentSessionId()
+        val isRealSlot = realSessionId() != null
+        if (expectedSessionId == null) {
+            Arrays.fill(currentPasswordChars, '\u0000')
+            Arrays.fill(newPasswordChars, '\u0000')
+            onComplete(false, "Vault is locked.")
+            return
+        }
+        val policy = PasswordPolicy.validateNewPassword(newPasswordChars, "Vault password")
         if (!policy.isValid) {
             Arrays.fill(currentPasswordChars, '\u0000')
             Arrays.fill(newPasswordChars, '\u0000')
@@ -2615,17 +3206,27 @@ class VaultViewModel(
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val success = repository.changeMasterPassword(currentPasswordChars, newPasswordChars)
-                if (success) {
+                val success = repository.changeMasterPassword(
+                    currentPasswordChars = currentPasswordChars,
+                    newPasswordChars = newPasswordChars,
+                    expectedSessionId = expectedSessionId
+                )
+                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                    withContext(Dispatchers.Main) { onComplete(false, "Vault session changed. Please try again.") }
+                    return@launch
+                }
+                if (success && isRealSlot) {
                     preferencesRepository.clearBiometricPreferences()
                 }
                 withContext(Dispatchers.Main) {
                     if (success) {
-                        _uiState.update {
-                            it.copy(
-                                isBiometricsConfigured = false,
-                                privacyMetrics = it.privacyMetrics.copy(isBiometricEnabled = false)
-                            )
+                        if (isRealSlot) {
+                            _uiState.update {
+                                it.copy(
+                                    isBiometricsConfigured = false,
+                                    privacyMetrics = it.privacyMetrics.copy(isBiometricEnabled = false)
+                                )
+                            }
                         }
                         onComplete(true, null)
                     } else {
@@ -2716,7 +3317,7 @@ class VaultViewModel(
             feedbackSubmitInFlight.set(false)
             onComplete(
                 false,
-                state.disabledReason ?: "Feedback submission is disabled pending server endpoint deployment."
+                state.disabledReason ?: "Feedback is currently unavailable."
             )
             return
         }
@@ -2724,7 +3325,7 @@ class VaultViewModel(
             try {
                 when (val res = feedbackClient.submitFeedback(category, message, contact, consentChecked)) {
                     is SupabaseFeedbackClient.SubmitResult.Accepted -> {
-                        onComplete(true, "Saved successfully. Thank you for your feedback.")
+                        onComplete(true, "Feedback sent. Thank you.")
                     }
 
                     is SupabaseFeedbackClient.SubmitResult.Rejected -> {

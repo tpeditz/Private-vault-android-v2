@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import com.tpeditz.privatevault.v2.BuildConfig
 import com.tpeditz.privatevault.v2.policy.PolicyFeedbackState
 import com.tpeditz.privatevault.v2.policy.PolicyFormatters
-import com.tpeditz.privatevault.v2.policy.ReleaseChannel
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -67,7 +66,7 @@ fun FeedbackScreen(
         consentChecked: Boolean,
         onComplete: (Boolean, String) -> Unit
     ) -> Unit = { _, _, _, _, cb ->
-        cb(false, "Feedback submission is disabled pending server endpoint deployment.")
+        cb(false, "Feedback is currently unavailable.")
     },
     onSubmitDisabledNotice: (String) -> Unit = {}
 ) {
@@ -79,12 +78,6 @@ fun FeedbackScreen(
     var submissionSuccess by remember { mutableStateOf<String?>(null) }
     var isSubmitting by remember { mutableStateOf(false) }
     var showPreviewDialog by remember { mutableStateOf(false) }
-
-    val channelLabel = if (betaChannelOptIn && betaEnrollmentAllowed) {
-        ReleaseChannel.BETA.wireValue
-    } else {
-        ReleaseChannel.STABLE.wireValue
-    }
 
     Scaffold(
         topBar = {
@@ -125,15 +118,11 @@ fun FeedbackScreen(
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Feedback Submission Disabled", fontWeight = FontWeight.Bold)
-                                Text(
-                                    feedbackState.disabledReason
-                                        ?: "Feedback submission is disabled pending server endpoint deployment.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                "Feedback is currently unavailable.",
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
@@ -157,8 +146,9 @@ fun FeedbackScreen(
                 }
             }
 
-            item {
-                OutlinedCard(
+            if (feedbackState.isSubmissionAllowed) {
+                item {
+                    OutlinedCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp)
                 ) {
@@ -180,7 +170,7 @@ fun FeedbackScreen(
                             )
                         }
                         Text(
-                            "Private Vault never collects or sends vault entries, encryption keys, device hardware IDs, or background logs. Only the category, your message, app version (${BuildConfig.VERSION_NAME}), and optional contact text would be submitted after explicit consent.",
+                            "Send a bug report or suggestion. Vault data, passwords, backups and device identifiers are never included.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -243,7 +233,7 @@ fun FeedbackScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                "I explicitly consent to submitting this feedback message with app version ${BuildConfig.VERSION_NAME}.",
+                                "I agree to send this message, my app version (${BuildConfig.VERSION_NAME}) and any contact details I enter.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -279,7 +269,7 @@ fun FeedbackScreen(
                             ) {
                                 Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Preview")
+                                Text("Review")
                             }
 
                             Button(
@@ -288,7 +278,7 @@ fun FeedbackScreen(
                                     if (!feedbackState.isSubmissionAllowed) {
                                         onSubmitDisabledNotice(
                                             feedbackState.disabledReason
-                                                ?: "Feedback submission is disabled pending server endpoint deployment."
+                                                ?: "Feedback is currently unavailable."
                                         )
                                         return@Button
                                     }
@@ -330,18 +320,18 @@ fun FeedbackScreen(
                     }
                 }
             }
+            }
         }
     }
 
     if (showPreviewDialog) {
         AlertDialog(
             onDismissRequest = { showPreviewDialog = false },
-            title = { Text("Feedback Payload Preview") },
+            title = { Text("Review feedback") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Category: $category", style = MaterialTheme.typography.bodySmall)
                     Text("Version: ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall)
-                    Text("Local Channel Preference: $channelLabel (not stored unless included)", style = MaterialTheme.typography.bodySmall)
                     if (optionalContact.isNotBlank()) {
                         Text("Optional contact: ${PolicyFormatters.sanitizePlainText(optionalContact, PolicyFormatters.MAX_CONTACT_LENGTH)}", style = MaterialTheme.typography.bodySmall)
                     }
@@ -350,15 +340,6 @@ fun FeedbackScreen(
                         PolicyFormatters.sanitizePlainText(message, 1200),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    if (!feedbackState.isSubmissionAllowed) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            feedbackState.disabledReason
-                                ?: "Feedback submission is disabled pending server endpoint deployment.",
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
                 }
             },
             confirmButton = {

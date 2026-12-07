@@ -24,6 +24,7 @@ import {
   validateTrustedGitHubHttpsUrl,
   verifyApkBinaryStream,
 } from "../_shared/releaseValidation.ts";
+import { handleSubmitFeedbackRequest } from "../submit-feedback/handler.ts";
 
 Deno.test("expectedGitHubManifestUrl enforces strict semver and official repo", () => {
   assertEquals(
@@ -290,6 +291,7 @@ Deno.test("parseUnambiguousIsoTimestamp accepts valid ISO-8601 with zone and rej
   assertEquals(parseUnambiguousIsoTimestamp("2026-11-30T12:00:00+14:00", "available_from"), "2026-11-30T12:00:00+14:00");
   assertEquals(parseUnambiguousIsoTimestamp("2026-11-30T12:00:00-12:00", "available_from"), "2026-11-30T12:00:00-12:00");
   assertEquals(parseUnambiguousIsoTimestamp("2026-11-30T12:00:00+15:59", "available_from"), "2026-11-30T12:00:00+15:59");
+  assertEquals(parseUnambiguousIsoTimestamp("2026-11-30T12:00:00-15:59", "available_from"), "2026-11-30T12:00:00-15:59");
 });
 
 Deno.test("fetchWithTrustedRedirects enforces bounded timeout and cancels intermediate redirect bodies (PR-02)", async () => {
@@ -414,4 +416,68 @@ Deno.test("fetchAndVerifyManifest & fetchAndVerifyApk enforce whole-operation de
     ReleaseFetchTimeoutError,
   );
   assertEquals(apkStreamCancelled, true);
+});
+
+Deno.test("resolveFeedbackCors allows native no-Origin requests and rejects untrusted browser Origins", () => {
+  const emptyEnv = { get: () => undefined };
+  const nativeCors = resolveFeedbackCors(null, emptyEnv);
+  assertEquals(nativeCors.allowed, true);
+
+  const untrustedCors = resolveFeedbackCors("https://untrusted.example", emptyEnv);
+  assertEquals(untrustedCors.allowed, false);
+});
+
+Deno.test("handleSubmitFeedbackRequest accepts native headers and rejects untrusted browser Origin before any write", async () => {
+  const envMap: Record<string, string> = {
+    SUPABASE_URL: "https://example.supabase.co",
+    SUPABASE_SERVICE_ROLE_KEY: "service-role-test",
+    FEEDBACK_RATE_PEPPER: "pepper-test",
+  };
+  const mockEnv = { get: (k: string) => envMap[k] };
+
+  let rpcCalls = 0;
+  const mockSubmitRpc = async () => {
+    rpcCalls++;
+    return { data: "550e8400-e29b-41d4-a716-446655440000", error: null };
+  };
+
+  // 1. Untrusted browser Origin must be rejected with 403 before any RPC write
+  const evilReq = new Request("https://example.supabase.co/functions/v1/submit-feedback", {
+    method: "POST",
+    headers: {
+      "Origin": "https://untrusted.example",
+      "Content-Type": "application/json",
+      "apikey": "sb_publishable_test",
+    },
+    body: JSON.stringify({
+      category: "bug",
+      message: "Test message",
+      app_version: "2.1.1",
+      consent: true,
+    }),
+  });
+  const evilResp = await handleSubmitFeedbackRequest(evilReq, { env: mockEnv, submitRpc: mockSubmitRpc });
+  assertEquals(evilResp.status, 403);
+  assertEquals(rpcCalls, 0);
+
+  // 2. Native request (no Origin, apikey + JSON Content-Type) calls RPC once and returns 201 UUID
+  const nativeReq = new Request("https://example.supabase.co/functions/v1/submit-feedback", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "apikey": "sb_publishable_test",
+    },
+    body: JSON.stringify({
+      category: "suggestion",
+      message: "Native feedback test",
+      app_version: "2.1.1",
+      consent: true,
+    }),
+  });
+  const nativeResp = await handleSubmitFeedbackRequest(nativeReq, { env: mockEnv, submitRpc: mockSubmitRpc });
+  assertEquals(nativeResp.status, 201);
+  assertEquals(rpcCalls, 1);
+  const body = await nativeResp.json();
+  assertEquals(body.accepted, true);
+  assertEquals(body.feedback_id, "550e8400-e29b-41d4-a716-446655440000");
 });

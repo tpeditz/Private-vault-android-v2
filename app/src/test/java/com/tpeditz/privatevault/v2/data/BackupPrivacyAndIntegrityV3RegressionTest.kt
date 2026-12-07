@@ -590,7 +590,7 @@ class BackupPrivacyAndIntegrityV3RegressionTest {
         assertTrue(stagedNotes.payload.isExportScopeKnown)
         assertTrue(stagedNotes.payload.isPartialCategoryBackup)
         assertFalse(stagedNotes.payload.isVerifiedFullBackup)
-        assertEquals("Notes Only", stagedNotes.payload.scopeDisplayLabel)
+        assertEquals("Notes only", stagedNotes.payload.scopeDisplayLabel)
 
         // Destination vault has unrelated Password & Document records that must survive category restore
         val destDao = InMemoryVaultDao()

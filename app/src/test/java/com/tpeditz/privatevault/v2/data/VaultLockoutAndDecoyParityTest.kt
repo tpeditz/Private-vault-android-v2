@@ -202,4 +202,106 @@ class VaultLockoutAndDecoyParityTest {
         val wrong = repository.unlockVault("completely-wrong-password".toCharArray())
         assertEquals(AuthResult.IncorrectPassword, wrong)
     }
+
+    @Test
+    fun decoyAndRealPasswordChangesStayIsolatedAndPreserveRecordsAndOtherVault() = runBlocking {
+        val dao = InMemoryVaultDao()
+        val sessionManager = VaultSessionManager()
+        val filesDir = tempFolder.newFolder("a2_files")
+        val cacheDir = tempFolder.newFolder("a2_cache")
+        val repository = VaultRepository(dao, sessionManager, filesDir, cacheDir)
+
+        val realPwd = "PrimaryRealVault#2026"
+        val decoyPwd = "SecondaryDecoyVault#2026"
+        val newDecoyPwd = "UpdatedDecoyVault#2026"
+        val newRealPwd = "UpdatedRealVault#2026"
+        val testParams = CryptoEngine.KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
+
+        assertTrue(repository.createInitialVault(realPwd.toCharArray(), testParams) is AuthResult.Success)
+        val realSid = sessionManager.getCurrentSessionId()!!
+        repository.saveItem(NoteRecord(id = "real-note-1", title = "Real Note", body = "Real secret"), realSid)
+        assertTrue(repository.provisionDecoyVault(realPwd.toCharArray(), decoyPwd.toCharArray()))
+        sessionManager.lockNow()
+
+        // Unlock decoy vault, save a disposable note, and verify decoy cannot provision/disable decoy
+        val decoyAuth = repository.unlockVault(decoyPwd.toCharArray())
+        assertTrue(decoyAuth is AuthResult.Success && decoyAuth.slotId == VaultSessionManager.DECOY_SLOT)
+        val decoySid = sessionManager.getCurrentSessionId()!!
+        repository.saveItem(NoteRecord(id = "decoy-note-1", title = "Decoy Note", body = "Decoy body"), decoySid)
+
+        var decoyProvisionRejected = false
+        try {
+            repository.provisionDecoyVault(decoyPwd.toCharArray(), "AnotherDecoy#2026".toCharArray())
+        } catch (_: IllegalArgumentException) {
+            decoyProvisionRejected = true
+        }
+        assertTrue("Decoy session must not be able to provision decoy", decoyProvisionRejected)
+
+        // Wrong current password in decoy must fail cleanly
+        assertEquals(false, repository.changeMasterPassword(realPwd.toCharArray(), newDecoyPwd.toCharArray()))
+        // Correct current password in decoy changes ONLY decoy password
+        assertTrue(repository.changeMasterPassword(decoyPwd.toCharArray(), newDecoyPwd.toCharArray()))
+        sessionManager.lockNow()
+
+        // Old decoy password fails, new decoy password opens decoy with its note intact
+        assertEquals(AuthResult.IncorrectPassword, repository.unlockVault(decoyPwd.toCharArray()))
+        val reopenedDecoy = repository.unlockVault(newDecoyPwd.toCharArray())
+        assertTrue(reopenedDecoy is AuthResult.Success && reopenedDecoy.slotId == VaultSessionManager.DECOY_SLOT)
+        assertTrue(repository.getAllItemsForActiveSlot(sessionManager.getCurrentSessionId()!!).any { it.id == "decoy-note-1" })
+        sessionManager.lockNow()
+
+        // Real vault still opens with original realPwd and can change its own password without touching decoy
+        val reopenedReal = repository.unlockVault(realPwd.toCharArray())
+        assertTrue(reopenedReal is AuthResult.Success && reopenedReal.slotId == VaultSessionManager.REAL_SLOT)
+        assertTrue(repository.changeMasterPassword(realPwd.toCharArray(), newRealPwd.toCharArray()))
+        sessionManager.lockNow()
+
+        val realAfterChange = repository.unlockVault(newRealPwd.toCharArray())
+        assertTrue(realAfterChange is AuthResult.Success && realAfterChange.slotId == VaultSessionManager.REAL_SLOT)
+        assertTrue(repository.getAllItemsForActiveSlot(sessionManager.getCurrentSessionId()!!).any { it.id == "real-note-1" })
+        sessionManager.lockNow()
+
+        // Decoy still opens with newDecoyPwd
+        val decoyStillWorks = repository.unlockVault(newDecoyPwd.toCharArray())
+        assertTrue(decoyStillWorks is AuthResult.Success && decoyStillWorks.slotId == VaultSessionManager.DECOY_SLOT)
+
+        // Collision check: Decoy cannot change its password to Real's current password
+        var decoyCollisionRejected = false
+        try {
+            repository.changeMasterPassword(newDecoyPwd.toCharArray(), newRealPwd.toCharArray())
+        } catch (e: IllegalArgumentException) {
+            decoyCollisionRejected = e.message?.contains("Choose a different", ignoreCase = true) == true
+        }
+        assertTrue("Decoy password collision with Real must be rejected", decoyCollisionRejected)
+
+        // Stale sessionId must be rejected by changeMasterPassword
+        var staleSessionRejected = false
+        try {
+            repository.changeMasterPassword(
+                currentPasswordChars = newDecoyPwd.toCharArray(),
+                newPasswordChars = "AnotherValidDecoy#2026".toCharArray(),
+                expectedSessionId = realSid
+            )
+        } catch (e: IllegalArgumentException) {
+            staleSessionRejected = e.message?.contains("session", ignoreCase = true) == true
+        }
+        assertTrue("Stale expectedSessionId must be rejected", staleSessionRejected)
+        sessionManager.lockNow()
+
+        // Collision check: Real cannot change its password to Decoy's current password
+        assertTrue(repository.unlockVault(newRealPwd.toCharArray()) is AuthResult.Success)
+        var realCollisionRejected = false
+        try {
+            repository.changeMasterPassword(newRealPwd.toCharArray(), newDecoyPwd.toCharArray())
+        } catch (e: IllegalArgumentException) {
+            realCollisionRejected = e.message?.contains("Choose a different", ignoreCase = true) == true
+        }
+        assertTrue("Real password collision with Decoy must be rejected", realCollisionRejected)
+        sessionManager.lockNow()
+
+        // Both vaults remain accessible with their existing passwords
+        assertTrue(repository.unlockVault(newRealPwd.toCharArray()) is AuthResult.Success)
+        sessionManager.lockNow()
+        assertTrue(repository.unlockVault(newDecoyPwd.toCharArray()) is AuthResult.Success)
+    }
 }

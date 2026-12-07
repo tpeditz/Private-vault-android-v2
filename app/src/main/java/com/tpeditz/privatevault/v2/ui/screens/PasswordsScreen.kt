@@ -88,7 +88,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.Checkbox
+import com.tpeditz.privatevault.v2.ui.SelectionScope
+import com.tpeditz.privatevault.v2.ui.components.BulkDeleteConfirmDialog
+import com.tpeditz.privatevault.v2.ui.components.BulkProgressBanner
+import com.tpeditz.privatevault.v2.ui.components.VaultSelectionBar
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PasswordsScreen(
     uiState: VaultUiState,
@@ -98,11 +106,19 @@ fun PasswordsScreen(
     onRestoreCredential: (String) -> Unit,
     onCopyPassword: (String, String) -> Unit,
     onSearchChange: (String) -> Unit,
-    onPickCsvFile: () -> Unit
+    onPickCsvFile: () -> Unit,
+    onEnterSelectionMode: (SelectionScope, String?) -> Unit = { _, _ -> },
+    onToggleSelection: (SelectionScope, String) -> Unit = { _, _ -> },
+    onSelectAll: (SelectionScope, List<String>) -> Unit = { _, _ -> },
+    onNarrowSelection: (SelectionScope, Set<String>) -> Unit = { _, _ -> },
+    onClearSelection: () -> Unit = {},
+    onDeleteSelected: (SelectionScope, List<String>, Boolean) -> Unit = { _, _, _ -> },
+    onCancelBulkOperation: () -> Unit = {}
 ) {
     var selectedFilter by remember { mutableStateOf("All") }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
     val filteredCredentials = remember(uiState.credentials, selectedFolderId, selectedFilter, uiState.searchQuery) {
         uiState.credentials.filter { cred ->
@@ -126,6 +142,22 @@ fun PasswordsScreen(
         )
     }
 
+    val isSelectionActive = uiState.selectionScope == SelectionScope.PASSWORDS
+    val visibleCredentialIds = remember(filteredCredentials) { filteredCredentials.map { it.id } }
+
+    androidx.compose.runtime.LaunchedEffect(isSelectionActive, visibleCredentialIds) {
+        if (isSelectionActive) {
+            onNarrowSelection(SelectionScope.PASSWORDS, visibleCredentialIds.toSet())
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(selectedFilter, selectedFolderId) {
+        showBulkDeleteConfirm = false
+        if (isSelectionActive) {
+            onClearSelection()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -133,6 +165,11 @@ fun PasswordsScreen(
                     Text("Passwords", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
                 },
                 actions = {
+                    if (!isSelectionActive && filteredCredentials.isNotEmpty()) {
+                        TextButton(onClick = { onEnterSelectionMode(SelectionScope.PASSWORDS, null) }) {
+                            Text("Select")
+                        }
+                    }
                     IconButton(onClick = { onNavigateToSecondary(SecondaryDestination.Tools) }) {
                         Icon(Icons.Default.Security, contentDescription = "Password Tools", tint = MaterialTheme.colorScheme.primary)
                     }
@@ -210,6 +247,21 @@ fun PasswordsScreen(
                 }
             }
 
+            uiState.bulkProgress?.let { progress ->
+                BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
+            }
+
+            if (isSelectionActive) {
+                val visibleIds = filteredCredentials.map { it.id }
+                VaultSelectionBar(
+                    selectedCount = uiState.selectedIds.size,
+                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
+                    onToggleSelectAll = { onSelectAll(SelectionScope.PASSWORDS, visibleIds) },
+                    onDeleteSelected = { showBulkDeleteConfirm = true },
+                    onClearSelection = onClearSelection
+                )
+            }
+
             if (filteredCredentials.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -239,9 +291,25 @@ fun PasswordsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredCredentials, key = { it.id }) { cred ->
+                        val isSelected = isSelectionActive && uiState.selectedIds.contains(cred.id)
                         CredentialCardItem(
                             credential = cred,
-                            onClick = { onNavigateToSecondary(SecondaryDestination.PasswordEditor(cred.id)) },
+                            isSelectionMode = isSelectionActive,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionActive) {
+                                    onToggleSelection(SelectionScope.PASSWORDS, cred.id)
+                                } else {
+                                    onNavigateToSecondary(SecondaryDestination.PasswordEditor(cred.id))
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelectionActive) {
+                                    onEnterSelectionMode(SelectionScope.PASSWORDS, cred.id)
+                                } else {
+                                    onToggleSelection(SelectionScope.PASSWORDS, cred.id)
+                                }
+                            },
                             onCopyPassword = { onCopyPassword(cred.serviceName, cred.password) }
                         )
                     }
@@ -249,12 +317,29 @@ fun PasswordsScreen(
             }
         }
     }
+
+    if (showBulkDeleteConfirm && isSelectionActive && uiState.selectedIds.isNotEmpty()) {
+        val permanent = selectedFilter == "Trash"
+        BulkDeleteConfirmDialog(
+            count = uiState.selectedIds.size,
+            movesToTrash = !permanent,
+            onConfirm = {
+                showBulkDeleteConfirm = false
+                onDeleteSelected(SelectionScope.PASSWORDS, uiState.selectedIds.toList(), permanent)
+            },
+            onDismiss = { showBulkDeleteConfirm = false }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CredentialCardItem(
     credential: CredentialRecord,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onCopyPassword: () -> Unit
 ) {
     var isRevealed by remember { mutableStateOf(false) }
@@ -262,10 +347,13 @@ fun CredentialCardItem(
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
         )
     ) {
         Row(
@@ -274,6 +362,13 @@ fun CredentialCardItem(
                 .padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() }
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             // Neutral Avatar placeholder based on first letter of service
             val initial = credential.serviceName.firstOrNull()?.uppercase() ?: "K"
             Box(

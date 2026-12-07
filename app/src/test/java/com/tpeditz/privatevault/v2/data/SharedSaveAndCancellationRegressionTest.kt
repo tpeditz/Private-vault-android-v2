@@ -173,7 +173,7 @@ class SharedSaveAndCancellationRegressionTest {
                     .protocol(Protocol.HTTP_1_1)
                     .code(200)
                     .message("OK")
-                    .body("""{"feedback_id":"fb-123"}""".toResponseBody("application/json".toMediaType()))
+                    .body("""{"accepted":true,"feedback_id":"550e8400-e29b-41d4-a716-446655440000"}""".toResponseBody("application/json".toMediaType()))
                     .build()
             })
             .build()
@@ -184,6 +184,6 @@ class SharedSaveAndCancellationRegressionTest {
             client = okClient
         )
         val accepted = okFeedback.submitFeedback("bug", "App crash details", null, consentChecked = true)
-        assertEquals(SupabaseFeedbackClient.SubmitResult.Accepted("fb-123"), accepted)
+        assertEquals(SupabaseFeedbackClient.SubmitResult.Accepted("550e8400-e29b-41d4-a716-446655440000"), accepted)
     }
 }

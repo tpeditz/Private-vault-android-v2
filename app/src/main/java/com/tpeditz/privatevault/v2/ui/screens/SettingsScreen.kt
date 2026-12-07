@@ -80,11 +80,6 @@ fun SettingsScreen(
     onSetScreenshotProtection: (Boolean) -> Unit,
     onSetAutoLockTimeout: (Int) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var showBenchmarkDialog by remember { mutableStateOf(false) }
-    var benchmarkRunning by remember { mutableStateOf(false) }
-    var benchmarkResult by remember { mutableStateOf<CryptoEngine.KdfBenchmarkResult?>(null) }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -114,14 +109,14 @@ fun SettingsScreen(
                         SettingsRow(
                             icon = Icons.Default.SaveAlt,
                             title = "Local Backup & Restore",
-                            subtitle = "Portable encrypted .pvault (Up to 2 GB)",
+                            subtitle = "Portable encrypted .pvault",
                             onClick = { onNavigateToSecondary(SecondaryDestination.BackupAndRestore) }
                         )
                         HorizontalDivider()
                         SettingsRow(
                             icon = Icons.Default.Cloud,
                             title = "Google Drive Cloud Backup",
-                            subtitle = "Zero-knowledge encrypted snapshots",
+                            subtitle = "Save encrypted backups to Google Drive",
                             onClick = { onNavigateToSecondary(SecondaryDestination.CloudBackup) }
                         )
                     }
@@ -139,7 +134,11 @@ fun SettingsScreen(
                         SettingsRow(
                             icon = Icons.Default.Security,
                             title = "Privacy & Advanced Security",
-                            subtitle = "Biometrics, Auto-Lock, Decoy Vault",
+                            subtitle = if (uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT) {
+                                "Biometrics, Auto-Lock, Decoy Vault"
+                            } else {
+                                "Auto-Lock, Clipboard, Vault Password"
+                            },
                             onClick = { onNavigateToSecondary(SecondaryDestination.SecuritySettings) }
                         )
                     }
@@ -154,42 +153,46 @@ fun SettingsScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Column {
                                     Text("Theme Mode", fontWeight = FontWeight.SemiBold)
-                                    Text(uiState.themePreference.name.lowercase().replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                                    Text(
+                                        uiState.themePreference.name.lowercase().replaceFirstChar { it.uppercase() },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (uiState.themePreference == ThemePreference.SYSTEM) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.clickable { onSetTheme(ThemePreference.SYSTEM) }
-                                ) {
-                                    Text("Auto", modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall)
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (uiState.themePreference == ThemePreference.LIGHT) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.clickable { onSetTheme(ThemePreference.LIGHT) }
-                                ) {
-                                    Text("Light", modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall)
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (uiState.themePreference == ThemePreference.DARK) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.clickable { onSetTheme(ThemePreference.DARK) }
-                                ) {
-                                    Text("Dark", modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    ThemePreference.SYSTEM to "Auto",
+                                    ThemePreference.LIGHT to "Light",
+                                    ThemePreference.DARK to "Dark"
+                                ).forEach { (themeOpt, label) ->
+                                    val selected = uiState.themePreference == themeOpt
+                                    androidx.compose.material3.FilterChip(
+                                        selected = selected,
+                                        onClick = { onSetTheme(themeOpt) },
+                                        label = {
+                                            Text(
+                                                text = label,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
@@ -204,9 +207,9 @@ fun SettingsScreen(
                 }
             }
 
-            // About & Performance
+            // About
             item {
-                SettingsCategoryTitle("About & Performance")
+                SettingsCategoryTitle("About")
                 OutlinedCard(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp)
@@ -218,66 +221,19 @@ fun SettingsScreen(
                             subtitle = "Developed by Tp Editz • Support & Privacy",
                             onClick = { onNavigateToSecondary(SecondaryDestination.About) }
                         )
-                        HorizontalDivider()
-                        SettingsRow(
-                            icon = Icons.Default.Feedback,
-                            title = "Send Feedback",
-                            subtitle = if (uiState.feedbackState.isSubmissionAllowed) {
-                                "Optional private feedback"
-                            } else {
-                                "Privacy-first preview (Disabled pending server deployment)"
-                            },
-                            onClick = { onNavigateToSecondary(SecondaryDestination.Feedback) }
-                        )
-                        HorizontalDivider()
-                        SettingsRow(
-                            icon = Icons.Default.Speed,
-                            title = "KDF Performance Benchmark",
-                            subtitle = if (benchmarkRunning) "Running Argon2id benchmark..." else "Measure device Argon2id derivation latency",
-                            onClick = {
-                                if (!benchmarkRunning) {
-                                    benchmarkRunning = true
-                                    scope.launch {
-                                        try {
-                                            benchmarkResult = withContext(Dispatchers.Default) {
-                                                CryptoEngine.measureKdfBenchmark()
-                                            }
-                                            showBenchmarkDialog = true
-                                        } finally {
-                                            benchmarkRunning = false
-                                        }
-                                    }
-                                }
-                            }
-                        )
+                        if (uiState.feedbackState.isSubmissionAllowed) {
+                            HorizontalDivider()
+                            SettingsRow(
+                                icon = Icons.Default.Feedback,
+                                title = "Send Feedback",
+                                subtitle = "Optional private feedback",
+                                onClick = { onNavigateToSecondary(SecondaryDestination.Feedback) }
+                            )
+                        }
                     }
                 }
             }
         }
-    }
-
-    if (showBenchmarkDialog && benchmarkResult != null) {
-        val b = benchmarkResult!!
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showBenchmarkDialog = false },
-            title = { Text("Argon2id KDF Benchmark") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Device: ${b.deviceModel}")
-                    Text("Memory per slot: ${b.memoryKbPerSlot / 1024} MiB")
-                    Text("Iterations: ${b.iterations} | Parallelism: ${b.parallelism}")
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("Single-slot duration: ${b.singleSlotDurationMs} ms", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text("Two-slot duration: ${b.twoSlotUnlockDurationMs} ms")
-                    Text("Heap peak: ${b.usedHeapMbAfterRun} MB / ${b.maxHeapMb} MB")
-                }
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { showBenchmarkDialog = false }) {
-                    Text("Close")
-                }
-            }
-        )
     }
 }
 

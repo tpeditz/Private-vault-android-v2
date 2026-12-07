@@ -194,43 +194,46 @@ fun SecuritySettingsScreen(
                             )
                         }
 
-                        HorizontalDivider()
-
-                        val bioEnabled = !uiState.isDecoyPolicyConfigured
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .toggleable(
-                                    value = uiState.isBiometricsConfigured,
-                                    enabled = bioEnabled,
-                                    role = Role.Switch,
-                                    onValueChange = { wantEnable ->
-                                        if (wantEnable) onEnableBiometrics() else onDisableBiometrics()
-                                    }
-                                )
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text("Biometric Unlock", fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    if (!bioEnabled) {
-                                        "Unavailable while a Secondary / Decoy vault is active."
-                                    } else if (uiState.isBiometricsConfigured) {
-                                        "Fingerprint or device biometric quick-unlock is enabled."
-                                    } else {
-                                        "Use fingerprint or device biometrics to unlock your vault."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.outline
+                        val isRealVault = uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT
+                        val showBiometricOption = isRealVault && (uiState.isBiometricSupported || uiState.isBiometricsConfigured)
+                        val bioEnabled = showBiometricOption && !uiState.isDecoyPolicyConfigured
+                        if (showBiometricOption) {
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .toggleable(
+                                        value = uiState.isBiometricsConfigured,
+                                        enabled = bioEnabled,
+                                        role = Role.Switch,
+                                        onValueChange = { wantEnable ->
+                                            if (wantEnable) onEnableBiometrics() else onDisableBiometrics()
+                                        }
+                                    )
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text("Biometric Unlock", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        if (!bioEnabled) {
+                                            "Unavailable while a Secondary / Decoy vault is active."
+                                        } else if (uiState.isBiometricsConfigured) {
+                                            "Fingerprint or device biometric quick-unlock is enabled."
+                                        } else {
+                                            "Use fingerprint or device biometrics to unlock your vault."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = uiState.isBiometricsConfigured,
+                                    onCheckedChange = null,
+                                    enabled = bioEnabled
                                 )
                             }
-                            Switch(
-                                checked = uiState.isBiometricsConfigured,
-                                onCheckedChange = null,
-                                enabled = bioEnabled
-                            )
                         }
                     }
                 }
@@ -269,12 +272,21 @@ fun SecuritySettingsScreen(
                 }
             }
 
-            // Master Password Section
+            // Vault / Master Password Section
+            val isRealVaultSession = uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT
             item {
-                Text("Master Password", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    if (isRealVaultSession) "Master Password" else "Vault Password",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    "Change the master password that protects your primary vault. Zero-knowledge envelope encryption ensures your data remains intact.",
+                    if (isRealVaultSession) {
+                        "Change the master password that protects this vault. Your saved records stay intact."
+                    } else {
+                        "Change the password for this vault. Requires this vault's current password, and your saved records stay intact."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -285,7 +297,6 @@ fun SecuritySettingsScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Current Status: Secured with Argon2id + AES-256-GCM envelope")
                         Button(
                             onClick = {
                                 currentMasterPwd = ""
@@ -296,48 +307,50 @@ fun SecuritySettingsScreen(
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Change Master Password")
+                            Text(if (isRealVaultSession) "Change Master Password" else "Change Vault Password")
                         }
                     }
                 }
             }
 
-            // Decoy Vault Section
-            item {
-                Text("Secondary / Decoy Vault", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    "Optional personal privacy feature providing a separate, isolated secondary vault accessed with a different master password.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+            // Decoy Vault Section (Real vault only)
+            if (isRealVaultSession) {
+                item {
+                    Text("Secondary / Decoy Vault", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Optional personal privacy feature providing a separate, isolated secondary vault accessed with a different master password.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                OutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (uiState.isDecoyPolicyConfigured) {
-                            Text("Decoy Vault is currently active.", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                            Text("Unlocking with the secondary password opens an isolated data collection with zero access to your primary records.", style = MaterialTheme.typography.bodySmall)
-                            Button(
-                                onClick = {
-                                    primaryPwdForDisableDecoy = ""
-                                    disableDecoyError = null
-                                    showDisableDecoyDialog = true
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                            ) {
-                                Text("Disable Decoy Vault")
-                            }
-                        } else {
-                            Text("Decoy Vault is currently disabled.")
-                            Button(
-                                onClick = { showDecoyDialog = true },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Configure Decoy Vault")
+                    OutlinedCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (uiState.isDecoyPolicyConfigured) {
+                                Text("Decoy Vault is currently active.", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                                Text("Unlocking with the secondary password opens an isolated data collection with zero access to your primary records.", style = MaterialTheme.typography.bodySmall)
+                                Button(
+                                    onClick = {
+                                        primaryPwdForDisableDecoy = ""
+                                        disableDecoyError = null
+                                        showDisableDecoyDialog = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                                ) {
+                                    Text("Disable Decoy Vault")
+                                }
+                            } else {
+                                Text("Decoy Vault is currently disabled.")
+                                Button(
+                                    onClick = { showDecoyDialog = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("Configure Decoy Vault")
+                                }
                             }
                         }
                     }
@@ -484,6 +497,7 @@ fun SecuritySettingsScreen(
     }
 
     if (showChangePasswordDialog) {
+        val isRealDialog = uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT
         var changePwdInFlight by remember { mutableStateOf(false) }
         val resetChangePwdFields = {
             currentMasterPwd = ""
@@ -499,13 +513,13 @@ fun SecuritySettingsScreen(
                     showChangePasswordDialog = false
                 }
             },
-            title = { Text("Change Master Password") },
+            title = { Text(if (isRealDialog) "Change Master Password" else "Change Vault Password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = currentMasterPwd,
                         onValueChange = { currentMasterPwd = it; changePwdError = null },
-                        label = { Text("Current Master Password") },
+                        label = { Text(if (isRealDialog) "Current Master Password" else "Current Vault Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -513,7 +527,7 @@ fun SecuritySettingsScreen(
                     OutlinedTextField(
                         value = newMasterPwd,
                         onValueChange = { newMasterPwd = it; changePwdError = null },
-                        label = { Text("New Master Password") },
+                        label = { Text(if (isRealDialog) "New Master Password" else "New Vault Password") },
                         supportingText = {
                             if (newMasterPwd.isNotBlank()) {
                                 val report = OfflinePasswordStrengthEstimator.evaluate(newMasterPwd)

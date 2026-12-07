@@ -42,7 +42,7 @@ class SupabaseFeedbackClient(
     ): SubmitResult = withContext(Dispatchers.IO) {
         if (!buildFeedbackEnabled) {
             return@withContext SubmitResult.Rejected(
-                "Feedback submission is disabled pending server endpoint deployment."
+                "Feedback is currently unavailable."
             )
         }
 
@@ -102,22 +102,27 @@ class SupabaseFeedbackClient(
                     source.buffer.clone().readString(byteCount, Charsets.UTF_8)
                 } else ""
                 val parsed = runCatching { JSONObject(rawResp) }.getOrNull()
+                val acceptedFlag = (parsed?.opt("accepted") as? Boolean) == true
+                val receiptId = (parsed?.opt("feedback_id") as? String)
+                    ?.trim()
+                    ?.takeIf { UUID_REGEX.matches(it) }
                 when {
-                    resp.isSuccessful -> SubmitResult.Accepted(
-                        parsed?.optString("feedback_id", "")?.takeIf { it.isNotBlank() }
+                    resp.isSuccessful && acceptedFlag && receiptId != null -> SubmitResult.Accepted(receiptId)
+
+                    resp.isSuccessful -> SubmitResult.Rejected(
+                        "Unexpected response from feedback service. Your draft was kept — please try again later."
                     )
 
                     resp.code == 429 -> SubmitResult.Rejected(
-                        "Too many feedback messages sent recently. Please try again later."
+                        "Too many feedback messages sent recently. Your draft was kept — please try again later."
                     )
 
                     resp.code == 403 -> SubmitResult.Rejected(
-                        "Feedback submission is currently disabled."
+                        "Feedback is currently unavailable. Your draft was kept."
                     )
 
                     resp.code == 400 -> SubmitResult.Rejected(
-                        parsed?.optString("error")?.takeIf { it.isNotBlank() && !it.contains("sql", true) }
-                            ?: "Could not accept feedback. Check your entry and try again."
+                        "Could not accept feedback. Check your entry and try again."
                     )
 
                     else -> SubmitResult.Rejected("Feedback service is temporarily unavailable. Your draft was kept.")
@@ -134,11 +139,15 @@ class SupabaseFeedbackClient(
 
     companion object {
         private const val MAX_RESPONSE_BYTES = 512L * 1024L
+        private val UUID_REGEX = Regex(
+            "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        )
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(false)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()

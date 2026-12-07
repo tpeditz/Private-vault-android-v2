@@ -2,8 +2,10 @@ package com.tpeditz.privatevault.v2.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,6 +45,10 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import com.tpeditz.privatevault.v2.ui.SelectionScope
+import com.tpeditz.privatevault.v2.ui.components.BulkDeleteConfirmDialog
+import com.tpeditz.privatevault.v2.ui.components.BulkProgressBanner
+import com.tpeditz.privatevault.v2.ui.components.VaultSelectionBar
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,7 +87,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun NotesScreen(
     uiState: VaultUiState,
@@ -90,10 +96,18 @@ fun NotesScreen(
     onDeleteNote: (String, Boolean) -> Unit,
     onRestoreNote: (String) -> Unit,
     onToggleChecklist: (String, String) -> Unit,
-    onSearchChange: (String) -> Unit
+    onSearchChange: (String) -> Unit,
+    onEnterSelectionMode: (SelectionScope, String?) -> Unit = { _, _ -> },
+    onToggleSelection: (SelectionScope, String) -> Unit = { _, _ -> },
+    onSelectAll: (SelectionScope, List<String>) -> Unit = { _, _ -> },
+    onNarrowSelection: (SelectionScope, Set<String>) -> Unit = { _, _ -> },
+    onClearSelection: () -> Unit = {},
+    onDeleteSelected: (SelectionScope, List<String>, Boolean) -> Unit = { _, _, _ -> },
+    onCancelBulkOperation: () -> Unit = {}
 ) {
     var selectedFilter by remember { mutableStateOf("All") }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
     val filteredNotes = remember(uiState.notes, selectedFolderId, selectedFilter, uiState.searchQuery) {
         uiState.notes.filter { note ->
@@ -119,6 +133,22 @@ fun NotesScreen(
         )
     }
 
+    val isSelectionActive = uiState.selectionScope == SelectionScope.NOTES
+    val visibleNoteIds = remember(filteredNotes) { filteredNotes.map { it.id } }
+
+    androidx.compose.runtime.LaunchedEffect(isSelectionActive, visibleNoteIds) {
+        if (isSelectionActive) {
+            onNarrowSelection(SelectionScope.NOTES, visibleNoteIds.toSet())
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(selectedFilter, selectedFolderId) {
+        showBulkDeleteConfirm = false
+        if (isSelectionActive) {
+            onClearSelection()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -128,6 +158,13 @@ fun NotesScreen(
                         fontWeight = FontWeight.Bold,
                         style = MaterialTheme.typography.titleLarge
                     )
+                },
+                actions = {
+                    if (!isSelectionActive && filteredNotes.isNotEmpty()) {
+                        TextButton(onClick = { onEnterSelectionMode(SelectionScope.NOTES, null) }) {
+                            Text("Select")
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
@@ -200,6 +237,21 @@ fun NotesScreen(
                 }
             }
 
+            uiState.bulkProgress?.let { progress ->
+                BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
+            }
+
+            if (isSelectionActive) {
+                val visibleIds = filteredNotes.map { it.id }
+                VaultSelectionBar(
+                    selectedCount = uiState.selectedIds.size,
+                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
+                    onToggleSelectAll = { onSelectAll(SelectionScope.NOTES, visibleIds) },
+                    onDeleteSelected = { showBulkDeleteConfirm = true },
+                    onClearSelection = onClearSelection
+                )
+            }
+
             if (filteredNotes.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -229,9 +281,25 @@ fun NotesScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredNotes, key = { it.id }) { note ->
+                        val isSelected = isSelectionActive && uiState.selectedIds.contains(note.id)
                         NoteCardItem(
                             note = note,
-                            onClick = { onNavigateToSecondary(SecondaryDestination.NoteEditor(note.id)) },
+                            isSelectionMode = isSelectionActive,
+                            isSelected = isSelected,
+                            onClick = {
+                                if (isSelectionActive) {
+                                    onToggleSelection(SelectionScope.NOTES, note.id)
+                                } else {
+                                    onNavigateToSecondary(SecondaryDestination.NoteEditor(note.id))
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelectionActive) {
+                                    onEnterSelectionMode(SelectionScope.NOTES, note.id)
+                                } else {
+                                    onToggleSelection(SelectionScope.NOTES, note.id)
+                                }
+                            },
                             onToggleChecklist = { entryId -> onToggleChecklist(note.id, entryId) },
                             onDelete = { onDeleteNote(note.id, false) },
                             onRestore = { onRestoreNote(note.id) }
@@ -241,12 +309,29 @@ fun NotesScreen(
             }
         }
     }
+
+    if (showBulkDeleteConfirm && isSelectionActive && uiState.selectedIds.isNotEmpty()) {
+        val permanent = selectedFilter == "Trash"
+        BulkDeleteConfirmDialog(
+            count = uiState.selectedIds.size,
+            movesToTrash = !permanent,
+            onConfirm = {
+                showBulkDeleteConfirm = false
+                onDeleteSelected(SelectionScope.NOTES, uiState.selectedIds.toList(), permanent)
+            },
+            onDismiss = { showBulkDeleteConfirm = false }
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NoteCardItem(
     note: NoteRecord,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onToggleChecklist: (String) -> Unit,
     onDelete: () -> Unit,
     onRestore: () -> Unit
@@ -254,10 +339,13 @@ fun NoteCardItem(
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() },
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surface
+            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -266,6 +354,13 @@ fun NoteCardItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onClick() }
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 Text(
                     text = note.title.ifBlank { "Untitled Note" },
                     style = MaterialTheme.typography.titleMedium,

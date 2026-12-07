@@ -33,7 +33,7 @@ export const FeedbackView: React.FC<FeedbackViewProps> = ({ feedback, onUpdateSt
           <div>
             <h2>Private User Feedback</h2>
             <p className="muted" style={{ margin: "4px 0 0" }}>
-              Readable only by active allowlisted AAL2 admins. Public feedback submission remains disabled until server review is complete.
+              User feedback inbox. Readable only by active allowlisted AAL2 admins.
             </p>
           </div>
           <span className="badge">{filtered.length} shown</span>

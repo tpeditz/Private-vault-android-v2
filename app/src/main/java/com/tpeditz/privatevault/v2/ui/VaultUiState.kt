@@ -13,6 +13,21 @@ import com.tpeditz.privatevault.v2.data.VaultAlbumRecord
 import com.tpeditz.privatevault.v2.data.VaultFolder
 import com.tpeditz.privatevault.v2.security.OfflinePasswordStrengthEstimator
 
+enum class SelectionScope {
+    NONE,
+    NOTES,
+    PASSWORDS,
+    PHOTOS_VIDEOS,
+    DOCUMENTS,
+    SECURE_LINKS
+}
+
+data class BulkProgressState(
+    val title: String,
+    val current: Int,
+    val total: Int
+)
+
 data class PrivacyHealthMetrics(
     val totalItemsCount: Int = 0,
     val averagePasswordScore: Int = 0,
@@ -71,6 +86,8 @@ data class VaultUiState(
     val autoLockTimeoutSeconds: Int = 60,
     val clipboardTtlSeconds: Int = 30,
     val isBiometricsConfigured: Boolean = false,
+    val isBiometricSupported: Boolean = true,
+    val lockoutRemainingSeconds: Int = 0,
 
     // Cloud Backup & Scheduling State
     val connectedGoogleEmail: String = "",
@@ -109,5 +126,9 @@ data class VaultUiState(
     val pendingRestoreError: VaultErrorMapper.FriendlyRestoreError? = null,
     val isLoading: Boolean = false,
     val backupProgressRatio: Float? = null,
-    val backupStatusMessage: String? = null
+    val backupStatusMessage: String? = null,
+    val selectionScope: SelectionScope = SelectionScope.NONE,
+    val selectedIds: Set<String> = emptySet(),
+    val selectionSessionId: Long? = null,
+    val bulkProgress: BulkProgressState? = null
 )

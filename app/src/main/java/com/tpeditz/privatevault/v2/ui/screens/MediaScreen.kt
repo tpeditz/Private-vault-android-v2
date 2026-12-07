@@ -86,7 +86,19 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.TextButton
+import com.tpeditz.privatevault.v2.ui.SelectionScope
+import com.tpeditz.privatevault.v2.ui.components.BulkDeleteConfirmDialog
+import com.tpeditz.privatevault.v2.ui.components.BulkExportDisclosureDialog
+import com.tpeditz.privatevault.v2.ui.components.BulkProgressBanner
+import com.tpeditz.privatevault.v2.ui.components.VaultSelectionBar
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun MediaScreen(
     uiState: VaultUiState,
@@ -98,16 +110,47 @@ fun MediaScreen(
     onDeleteLink: (String) -> Unit,
     onCreateAlbum: (String) -> Unit = {},
     onDeleteAlbum: (String) -> Unit = {},
-    onLoadThumbnail: (suspend (MediaRecord) -> ByteArray?)? = null
+    onLoadThumbnail: (suspend (MediaRecord) -> ByteArray?)? = null,
+    onEnterSelectionMode: (SelectionScope, String?) -> Unit = { _, _ -> },
+    onToggleSelection: (SelectionScope, String) -> Unit = { _, _ -> },
+    onSelectAll: (SelectionScope, List<String>) -> Unit = { _, _ -> },
+    onClearSelection: () -> Unit = {},
+    onDeleteSelected: (SelectionScope, List<String>, Boolean) -> Unit = { _, _, _ -> },
+    onSaveSelectedToGallery: (List<MediaRecord>) -> Unit = {},
+    onExportSelectedToFiles: (SelectionScope, List<String>) -> Unit = { _, _ -> },
+    onCancelBulkOperation: () -> Unit = {}
 ) {
     var selectedTab by remember { mutableStateOf(0) } // 0: Photos & Videos, 1: Documents, 2: Links, 3: Albums
     var showCreateAlbumDialog by remember { mutableStateOf(false) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingExportAction by remember { mutableStateOf<String?>(null) } // "gallery" | "files"
+
+    val currentTabScope = when (selectedTab) {
+        0 -> SelectionScope.PHOTOS_VIDEOS
+        1 -> SelectionScope.DOCUMENTS
+        2 -> SelectionScope.SECURE_LINKS
+        else -> SelectionScope.NONE
+    }
+    val isSelectionActive = currentTabScope != SelectionScope.NONE && uiState.selectionScope == currentTabScope
+    val currentTabHasItems = when (selectedTab) {
+        0 -> uiState.media.isNotEmpty()
+        1 -> uiState.documents.isNotEmpty()
+        2 -> uiState.secureLinks.isNotEmpty()
+        else -> false
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text("Media Vault", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                },
+                actions = {
+                    if (!isSelectionActive && currentTabHasItems && currentTabScope != SelectionScope.NONE) {
+                        TextButton(onClick = { onEnterSelectionMode(currentTabScope, null) }) {
+                            Text("Select")
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
@@ -145,19 +188,102 @@ fun MediaScreen(
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .clip(RoundedCornerShape(14.dp))
             ) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Photos/Videos") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Documents") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Secure Links") })
-                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Albums") })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0; onClearSelection() }, text = { Text("Photos/Videos", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1; onClearSelection() }, text = { Text("Documents", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2; onClearSelection() }, text = { Text("Secure Links", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3; onClearSelection() }, text = { Text("Albums", maxLines = 1, softWrap = false) })
+            }
+
+            uiState.bulkProgress?.let { progress ->
+                BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
+            }
+
+            if (isSelectionActive) {
+                val visibleIds = when (currentTabScope) {
+                    SelectionScope.PHOTOS_VIDEOS -> uiState.media.map { it.id }
+                    SelectionScope.DOCUMENTS -> uiState.documents.map { it.id }
+                    SelectionScope.SECURE_LINKS -> uiState.secureLinks.map { it.id }
+                    else -> emptyList()
+                }
+                VaultSelectionBar(
+                    selectedCount = uiState.selectedIds.size,
+                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
+                    onToggleSelectAll = { onSelectAll(currentTabScope, visibleIds) },
+                    onDeleteSelected = { showBulkDeleteConfirm = true },
+                    onClearSelection = onClearSelection,
+                    onSaveToGallery = if (currentTabScope == SelectionScope.PHOTOS_VIDEOS) {
+                        { pendingExportAction = "gallery" }
+                    } else null,
+                    onExportToFiles = if (currentTabScope == SelectionScope.PHOTOS_VIDEOS || currentTabScope == SelectionScope.DOCUMENTS) {
+                        { pendingExportAction = "files" }
+                    } else null
+                )
             }
 
             when (selectedTab) {
-                0 -> PhotosAndVideosSection(uiState.media, onNavigateToSecondary, onDeleteMedia, onLoadThumbnail)
-                1 -> DocumentsSection(uiState.documents, onNavigateToSecondary, onDeleteDocument)
-                2 -> SecureLinksSection(uiState.secureLinks, onNavigateToSecondary, onDeleteLink)
+                0 -> PhotosAndVideosSection(
+                    mediaList = uiState.media,
+                    isSelectionMode = uiState.selectionScope == SelectionScope.PHOTOS_VIDEOS,
+                    selectedIds = uiState.selectedIds,
+                    onNavigateToSecondary = onNavigateToSecondary,
+                    onEnterSelection = { id -> onEnterSelectionMode(SelectionScope.PHOTOS_VIDEOS, id) },
+                    onToggleSelection = { id -> onToggleSelection(SelectionScope.PHOTOS_VIDEOS, id) },
+                    onLoadThumbnail = onLoadThumbnail
+                )
+                1 -> DocumentsSection(
+                    documents = uiState.documents,
+                    isSelectionMode = uiState.selectionScope == SelectionScope.DOCUMENTS,
+                    selectedIds = uiState.selectedIds,
+                    onNavigateToSecondary = onNavigateToSecondary,
+                    onEnterSelection = { id -> onEnterSelectionMode(SelectionScope.DOCUMENTS, id) },
+                    onToggleSelection = { id -> onToggleSelection(SelectionScope.DOCUMENTS, id) },
+                    onDeleteDocument = onDeleteDocument
+                )
+                2 -> SecureLinksSection(
+                    links = uiState.secureLinks,
+                    isSelectionMode = uiState.selectionScope == SelectionScope.SECURE_LINKS,
+                    selectedIds = uiState.selectedIds,
+                    onEnterSelection = { id -> onEnterSelectionMode(SelectionScope.SECURE_LINKS, id) },
+                    onToggleSelection = { id -> onToggleSelection(SelectionScope.SECURE_LINKS, id) },
+                    onDeleteLink = onDeleteLink
+                )
                 3 -> AlbumsSection(uiState.albums, onDeleteAlbum)
             }
         }
+    }
+
+    if (showBulkDeleteConfirm) {
+        BulkDeleteConfirmDialog(
+            count = uiState.selectedIds.size,
+            movesToTrash = false,
+            onConfirm = {
+                showBulkDeleteConfirm = false
+                onDeleteSelected(currentTabScope, uiState.selectedIds.toList(), true)
+            },
+            onDismiss = { showBulkDeleteConfirm = false }
+        )
+    }
+
+    val activeExportAction = pendingExportAction
+    if (activeExportAction != null) {
+        val useSafForGallery = activeExportAction == "gallery" && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q
+        BulkExportDisclosureDialog(
+            actionLabel = if (activeExportAction == "gallery") "Save to Gallery" else "Export to Files",
+            count = uiState.selectedIds.size,
+            detailNote = if (useSafForGallery) {
+                if (uiState.selectedIds.size == 1) "Choose where to save this copy." else "Choose where to save these copies."
+            } else null,
+            onConfirm = {
+                pendingExportAction = null
+                if (activeExportAction == "gallery" && !useSafForGallery) {
+                    val selectedMedia = uiState.media.filter { uiState.selectedIds.contains(it.id) }
+                    onSaveSelectedToGallery(selectedMedia)
+                } else {
+                    onExportSelectedToFiles(currentTabScope, uiState.selectedIds.toList())
+                }
+            },
+            onDismiss = { pendingExportAction = null }
+        )
     }
 
     if (showCreateAlbumDialog) {
@@ -195,11 +321,15 @@ fun MediaScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PhotosAndVideosSection(
     mediaList: List<MediaRecord>,
+    isSelectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
     onNavigateToSecondary: (SecondaryDestination) -> Unit,
-    onDeleteMedia: (String) -> Unit,
+    onEnterSelection: (String) -> Unit = {},
+    onToggleSelection: (String) -> Unit = {},
     onLoadThumbnail: (suspend (MediaRecord) -> ByteArray?)? = null
 ) {
     if (mediaList.isEmpty()) {
@@ -236,11 +366,25 @@ fun PhotosAndVideosSection(
                         }
                     }
                 }
+                val isSelected = isSelectionMode && selectedIds.contains(item.id)
                 OutlinedCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(110.dp)
-                        .clickable { onNavigateToSecondary(SecondaryDestination.MediaViewer(item.id)) },
+                        .then(
+                            if (isSelected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                            else Modifier
+                        )
+                        .combinedClickable(
+                            onClick = {
+                                if (isSelectionMode) onToggleSelection(item.id)
+                                else onNavigateToSecondary(SecondaryDestination.MediaViewer(item.id))
+                            },
+                            onLongClick = {
+                                if (!isSelectionMode) onEnterSelection(item.id)
+                                else onToggleSelection(item.id)
+                            }
+                        ),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -258,6 +402,17 @@ fun PhotosAndVideosSection(
                                 contentDescription = item.title.ifBlank { item.originalFileName },
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(32.dp)
+                            )
+                        }
+                        if (isSelectionMode) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = if (isSelected) "Selected" else "Not selected",
+                                tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
                             )
                         }
                         if (item.mediaKind == MediaKind.VIDEO) {
@@ -282,10 +437,15 @@ fun PhotosAndVideosSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun DocumentsSection(
     documents: List<DocumentRecord>,
+    isSelectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
     onNavigateToSecondary: (SecondaryDestination) -> Unit,
+    onEnterSelection: (String) -> Unit = {},
+    onToggleSelection: (String) -> Unit = {},
     onDeleteDocument: (String) -> Unit
 ) {
     if (documents.isEmpty()) {
@@ -296,10 +456,20 @@ fun DocumentsSection(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(documents, key = { it.id }) { doc ->
+                val isSelected = isSelectionMode && selectedIds.contains(doc.id)
                 OutlinedCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onNavigateToSecondary(SecondaryDestination.DocumentViewer(doc.id)) },
+                        .combinedClickable(
+                            onClick = {
+                                if (isSelectionMode) onToggleSelection(doc.id)
+                                else onNavigateToSecondary(SecondaryDestination.DocumentViewer(doc.id))
+                            },
+                            onLongClick = {
+                                if (!isSelectionMode) onEnterSelection(doc.id)
+                                else onToggleSelection(doc.id)
+                            }
+                        ),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Row(
@@ -308,6 +478,10 @@ fun DocumentsSection(
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isSelectionMode) {
+                            Checkbox(checked = isSelected, onCheckedChange = { onToggleSelection(doc.id) })
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         Icon(
                             imageVector = Icons.Default.Description,
                             contentDescription = null,
@@ -340,10 +514,14 @@ fun DocumentsSection(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SecureLinksSection(
     links: List<SecureLinkRecord>,
-    onNavigateToSecondary: (SecondaryDestination) -> Unit,
+    isSelectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onEnterSelection: (String) -> Unit = {},
+    onToggleSelection: (String) -> Unit = {},
     onDeleteLink: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -356,8 +534,19 @@ fun SecureLinksSection(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(links, key = { it.id }) { link ->
+                val isSelected = isSelectionMode && selectedIds.contains(link.id)
                 OutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = {
+                                if (isSelectionMode) onToggleSelection(link.id)
+                            },
+                            onLongClick = {
+                                if (!isSelectionMode) onEnterSelection(link.id)
+                                else onToggleSelection(link.id)
+                            }
+                        ),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Row(
@@ -366,6 +555,10 @@ fun SecureLinksSection(
                             .padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (isSelectionMode) {
+                            Checkbox(checked = isSelected, onCheckedChange = { onToggleSelection(link.id) })
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
                         val icon = when (link.category) {
                             SecureLinkCategory.MOVIES, SecureLinkCategory.SERIES -> Icons.Default.Movie
                             SecureLinkCategory.VIDEOS -> Icons.Default.PlayCircle

@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.tpeditz.privatevault.v2.ui.SelectionScope
 import java.io.File
 import java.io.FileInputStream
 import androidx.compose.runtime.Composable
@@ -373,6 +374,45 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            var pendingTreeExportScope by remember { mutableStateOf(SelectionScope.NONE) }
+            var pendingTreeExportIds by remember { mutableStateOf<List<String>>(emptyList()) }
+            var pendingTreeExportSessionId by remember { mutableStateOf<Long?>(null) }
+            val exportTreeLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocumentTree()
+            ) { treeUri: Uri? ->
+                val targetScope = pendingTreeExportScope
+                val targetIds = pendingTreeExportIds
+                val targetSessionId = pendingTreeExportSessionId
+                pendingTreeExportScope = SelectionScope.NONE
+                pendingTreeExportIds = emptyList()
+                pendingTreeExportSessionId = null
+                if (treeUri != null && targetIds.isNotEmpty()) {
+                    if (targetSessionId == null || viewModel.currentSessionId() != targetSessionId) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Vault session changed. Export cancelled.")
+                        }
+                        return@rememberLauncherForActivityResult
+                    }
+                    val state = viewModel.uiState.value
+                    val mediaToExport = if (targetScope == SelectionScope.PHOTOS_VIDEOS) {
+                        state.media.filter { targetIds.contains(it.id) }
+                    } else emptyList()
+                    val docsToExport = if (targetScope == SelectionScope.DOCUMENTS) {
+                        state.documents.filter { targetIds.contains(it.id) }
+                    } else emptyList()
+                    viewModel.exportItemsToTree(treeUri, mediaToExport, docsToExport) { saved, failed, cancelled ->
+                        scope.launch {
+                            val msg = when {
+                                cancelled -> "Export cancelled. $saved file(s) saved."
+                                failed == 0 -> "Exported $saved file(s) to Files."
+                                else -> "Exported $saved file(s) ($failed failed)."
+                            }
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                    }
+                }
+            }
+
             val driveConsentLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.StartIntentSenderForResult()
             ) { result ->
@@ -414,7 +454,14 @@ class MainActivity : FragmentActivity() {
                                             selected = uiState.currentTab == tab,
                                             onClick = { viewModel.navigateToTab(tab) },
                                             icon = { Icon(icon, contentDescription = tab.label) },
-                                            label = { Text(tab.label) }
+                                            label = {
+                                                Text(
+                                                    text = tab.label,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                                )
+                                            }
                                         )
                                     }
                                 }
@@ -454,8 +501,15 @@ class MainActivity : FragmentActivity() {
                                     isLoading = uiState.isLoading,
                                     isBiometricAvailable = BiometricKeystoreManager.canAuthenticate(this@MainActivity) &&
                                         BiometricKeystoreManager.hasKeystoreKey(),
+                                    lockoutRemainingSeconds = uiState.lockoutRemainingSeconds,
                                     onUnlockWithPassword = { chars, cb -> viewModel.unlockWithPassword(chars, cb) },
                                     onUnlockWithBiometric = {
+                                        if (uiState.lockoutRemainingSeconds > 0) {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Too many failed attempts. Try again in ${uiState.lockoutRemainingSeconds}s.")
+                                            }
+                                            return@UnlockVaultScreen
+                                        }
                                         scope.launch {
                                             val unlockInfo = viewModel.getBiometricUnlockInfo()
                                             if (unlockInfo != null) {
@@ -470,18 +524,23 @@ class MainActivity : FragmentActivity() {
                                                                 val authCipher = result.cryptoObject?.cipher
                                                                 if (authCipher == null) {
                                                                     scope.launch {
-                                                                        snackbarHostState.showSnackbar("Biometric verification did not return a cryptographic session. Use your master password.")
+                                                                        snackbarHostState.showSnackbar("Biometric verification failed. Please use your password.")
                                                                     }
                                                                     return
                                                                 }
                                                                 viewModel.unlockWithBiometric(authCipher) { success, err ->
                                                                     if (!success) {
-                                                                        scope.launch { snackbarHostState.showSnackbar(err ?: "Biometrics failed") }
+                                                                        scope.launch { snackbarHostState.showSnackbar(err ?: "Biometric authentication failed. Please use your password.") }
                                                                     }
                                                                 }
                                                             }
                                                             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                                                                scope.launch { snackbarHostState.showSnackbar(errString.toString()) }
+                                                                val cancelled = errorCode == BiometricPrompt.ERROR_USER_CANCELED ||
+                                                                    errorCode == BiometricPrompt.ERROR_NEGATIVE_BUTTON ||
+                                                                    errorCode == BiometricPrompt.ERROR_CANCELED
+                                                                if (!cancelled) {
+                                                                    scope.launch { snackbarHostState.showSnackbar("Biometric authentication failed. Please use your password.") }
+                                                                }
                                                             }
                                                         }
                                                     )
@@ -492,10 +551,10 @@ class MainActivity : FragmentActivity() {
                                                         .build()
                                                     prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(cipher))
                                                 } else {
-                                                    snackbarHostState.showSnackbar("Biometric cipher unavailable")
+                                                    snackbarHostState.showSnackbar("Biometric unlock needs to be set up again in Settings.")
                                                 }
                                             } else {
-                                                snackbarHostState.showSnackbar("Biometric unlock is not enrolled")
+                                                snackbarHostState.showSnackbar("Biometric unlock is not set up.")
                                             }
                                         }
                                     }
@@ -503,8 +562,9 @@ class MainActivity : FragmentActivity() {
                             } else {
                                 // Vault is Unlocked: Handle Screen Routing
                                 BackHandler(
-                                    enabled = uiState.currentSecondary !is SecondaryDestination.None &&
-                                        uiState.currentSecondary !is SecondaryDestination.NoteEditor
+                                    enabled = uiState.selectionScope != SelectionScope.NONE ||
+                                        (uiState.currentSecondary !is SecondaryDestination.None &&
+                                            uiState.currentSecondary !is SecondaryDestination.NoteEditor)
                                 ) {
                                     viewModel.navigateBack()
                                 }
@@ -768,6 +828,10 @@ class MainActivity : FragmentActivity() {
                                             onSetClipboardTtl = { viewModel.setClipboardTtl(it) },
                                             onEnableBiometrics = {
                                                 scope.launch {
+                                                    if (!BiometricKeystoreManager.canAuthenticate(this@MainActivity)) {
+                                                        snackbarHostState.showSnackbar("Biometric unlock is not available or no biometrics are enrolled on this device.")
+                                                        return@launch
+                                                    }
                                                     val staged = if (viewModel.canEnrollBiometrics()) {
                                                         BiometricKeystoreManager.getEncryptCipherForStagedEnrollment(
                                                             viewModel.getActiveBiometricAlias()
@@ -783,13 +847,13 @@ class MainActivity : FragmentActivity() {
                                                                     if (authCipher == null) {
                                                                         BiometricKeystoreManager.discardStagedAlias(staged.targetAlias)
                                                                         scope.launch {
-                                                                            snackbarHostState.showSnackbar("Biometric enrollment did not return a verified cipher. Previous settings unchanged.")
+                                                                            snackbarHostState.showSnackbar("Biometric setup could not be verified. Previous settings unchanged.")
                                                                         }
                                                                         return
                                                                     }
                                                                     scope.launch {
                                                                         val ok = viewModel.enrollBiometrics(authCipher, staged.targetAlias)
-                                                                        snackbarHostState.showSnackbar(if (ok) "Biometric quick-unlock enrolled" else "Enrollment failed")
+                                                                        snackbarHostState.showSnackbar(if (ok) "Biometric quick-unlock enabled" else "Could not save biometric unlock. Please try again.")
                                                                     }
                                                                 }
                                                                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -800,20 +864,20 @@ class MainActivity : FragmentActivity() {
                                                                     val msg = if (cancelled) {
                                                                         "Biometric setup cancelled. Previous settings unchanged."
                                                                     } else {
-                                                                        "Biometric error: $errString"
+                                                                        "Biometric setup failed. Please try again or use your password."
                                                                     }
                                                                     scope.launch { snackbarHostState.showSnackbar(msg) }
                                                                 }
                                                             }
                                                         )
                                                         val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                                                            .setTitle("Enroll Biometric Quick-Unlock")
-                                                            .setSubtitle("Confirm your biometric identity to protect your vault")
+                                                            .setTitle("Enable Biometric Unlock")
+                                                            .setSubtitle("Confirm your biometric identity to unlock your vault")
                                                             .setNegativeButtonText("Cancel")
                                                             .build()
                                                         prompt.authenticate(promptInfo, BiometricPrompt.CryptoObject(staged.cipher))
                                                     } else {
-                                                        snackbarHostState.showSnackbar("Biometric enrollment cipher unavailable")
+                                                        snackbarHostState.showSnackbar("Biometric unlock is unavailable for this vault.")
                                                     }
                                                 }
                                             },
@@ -901,7 +965,18 @@ class MainActivity : FragmentActivity() {
                                                 onDeleteNote = { id, p -> viewModel.deleteNote(id, p) },
                                                 onRestoreNote = { viewModel.restoreNoteFromTrash(it) },
                                                 onToggleChecklist = { nid, eid -> viewModel.toggleChecklistItem(nid, eid) },
-                                                onSearchChange = { viewModel.setSearchQuery(it) }
+                                                onSearchChange = { viewModel.setSearchQuery(it) },
+                                                onEnterSelectionMode = { s, id -> viewModel.enterSelectionMode(s, id) },
+                                                onToggleSelection = { s, id -> viewModel.toggleSelection(s, id) },
+                                                onSelectAll = { s, ids -> viewModel.selectAllInScope(s, ids) },
+                                                onNarrowSelection = { s, visible -> viewModel.narrowSelectionToVisible(s, visible) },
+                                                onClearSelection = { viewModel.clearSelection() },
+                                                onDeleteSelected = { s, ids, perm ->
+                                                    viewModel.deleteSelectedItems(s, ids, perm) { _, _, summary ->
+                                                        scope.launch { snackbarHostState.showSnackbar(summary) }
+                                                    }
+                                                },
+                                                onCancelBulkOperation = { viewModel.cancelBulkOperation() }
                                             )
                                             PrimaryTab.PASSWORDS -> PasswordsScreen(
                                                 uiState = uiState,
@@ -911,7 +986,18 @@ class MainActivity : FragmentActivity() {
                                                 onRestoreCredential = { viewModel.restoreCredentialFromTrash(it) },
                                                 onCopyPassword = { l, p -> viewModel.copySensitivePassword(l, p) },
                                                 onSearchChange = { viewModel.setSearchQuery(it) },
-                                                onPickCsvFile = { viewModel.grantFilePickerImmunity(); pickCsvLauncher.launch(arrayOf("*/*")) }
+                                                onPickCsvFile = { viewModel.grantFilePickerImmunity(); pickCsvLauncher.launch(arrayOf("*/*")) },
+                                                onEnterSelectionMode = { s, id -> viewModel.enterSelectionMode(s, id) },
+                                                onToggleSelection = { s, id -> viewModel.toggleSelection(s, id) },
+                                                onSelectAll = { s, ids -> viewModel.selectAllInScope(s, ids) },
+                                                onNarrowSelection = { s, visible -> viewModel.narrowSelectionToVisible(s, visible) },
+                                                onClearSelection = { viewModel.clearSelection() },
+                                                onDeleteSelected = { s, ids, perm ->
+                                                    viewModel.deleteSelectedItems(s, ids, perm) { _, _, summary ->
+                                                        scope.launch { snackbarHostState.showSnackbar(summary) }
+                                                    }
+                                                },
+                                                onCancelBulkOperation = { viewModel.cancelBulkOperation() }
                                             )
                                             PrimaryTab.MEDIA -> MediaScreen(
                                                 uiState = uiState,
@@ -931,7 +1017,39 @@ class MainActivity : FragmentActivity() {
                                                 onDeleteLink = { viewModel.deleteLink(it) },
                                                 onCreateAlbum = { viewModel.createAlbum(it) },
                                                 onDeleteAlbum = { viewModel.deleteAlbum(it) },
-                                                onLoadThumbnail = { media -> viewModel.loadDecryptedThumbnailBytes(media) }
+                                                onLoadThumbnail = { media -> viewModel.loadDecryptedThumbnailBytes(media) },
+                                                onEnterSelectionMode = { s, id -> viewModel.enterSelectionMode(s, id) },
+                                                onToggleSelection = { s, id -> viewModel.toggleSelection(s, id) },
+                                                onSelectAll = { s, ids -> viewModel.selectAllInScope(s, ids) },
+                                                onClearSelection = { viewModel.clearSelection() },
+                                                onDeleteSelected = { s, ids, perm ->
+                                                    viewModel.deleteSelectedItems(s, ids, perm) { _, _, summary ->
+                                                        scope.launch { snackbarHostState.showSnackbar(summary) }
+                                                    }
+                                                },
+                                                onSaveSelectedToGallery = { mediaList ->
+                                                    viewModel.saveMediaListToGallery(mediaList) { saved, failed, cancelled ->
+                                                        scope.launch {
+                                                            val msg = when {
+                                                                cancelled -> "Gallery save cancelled. $saved item(s) saved."
+                                                                failed == 0 -> "Saved $saved item(s) to Gallery."
+                                                                else -> "Saved $saved item(s) to Gallery ($failed failed)."
+                                                            }
+                                                            snackbarHostState.showSnackbar(msg)
+                                                        }
+                                                    }
+                                                },
+                                                onExportSelectedToFiles = { s, ids ->
+                                                    val sid = viewModel.currentSessionId()
+                                                    if (sid != null) {
+                                                        pendingTreeExportScope = s
+                                                        pendingTreeExportIds = ids
+                                                        pendingTreeExportSessionId = sid
+                                                        viewModel.grantFilePickerImmunity()
+                                                        exportTreeLauncher.launch(null)
+                                                    }
+                                                },
+                                                onCancelBulkOperation = { viewModel.cancelBulkOperation() }
                                             )
                                             PrimaryTab.SETTINGS -> SettingsScreen(
                                                 uiState = uiState,
@@ -1003,7 +1121,7 @@ class MainActivity : FragmentActivity() {
                                     confirmCloudBackupPassword = ""
                                     showCloudBackupPasswordDialog = false
                                 },
-                                title = { Text("Zero-Knowledge Cloud Backup") },
+                                title = { Text("Cloud Backup Password") },
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(
@@ -1449,6 +1567,11 @@ class MainActivity : FragmentActivity() {
                 viewModel.setPendingSharedText(sharedText)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        runCatching { viewModel.refreshLockoutState() }
     }
 
     override fun onDestroy() {

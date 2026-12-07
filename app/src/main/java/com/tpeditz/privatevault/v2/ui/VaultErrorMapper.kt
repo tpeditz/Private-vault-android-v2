@@ -188,7 +188,9 @@ object VaultErrorMapper {
                 "Some vault items could not be read. Your previous backup has been kept."
             msg.contains("at least 12 characters") || msg.contains("characters") ->
                 throwable?.message ?: "Please choose a stronger backup password."
-            msg.contains("2 gib") || msg.contains("exceeds maximum") || msg.contains("no space") || msg.contains("enospc") ->
+            msg.contains("2 gib") || msg.contains("exceeds maximum") ->
+                "This backup exceeds the 2 GiB file size limit. Choose a smaller backup scope and try again."
+            msg.contains("no space") || msg.contains("enospc") ->
                 "Not enough storage to complete the backup."
             msg.contains("missing encrypted") || msg.contains("not found") || msg.contains("integrity") || msg.contains("sha-256") ->
                 "Some vault files could not be verified for this backup. Your previous backup has been kept."
@@ -256,6 +258,8 @@ object VaultErrorMapper {
                 "Your vault was locked. Unlock it and try again."
             msg.contains("at least 12 characters") ->
                 throwable?.message ?: "Use at least 12 characters for your new password."
+            msg.contains("choose a different") ->
+                "Choose a different vault password."
             throwable is GeneralSecurityException ->
                 "Could not verify encryption credentials. Please try again."
             else -> "Operation could not be completed. Please try again."

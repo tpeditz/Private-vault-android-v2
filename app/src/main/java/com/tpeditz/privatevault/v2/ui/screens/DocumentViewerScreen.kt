@@ -155,10 +155,26 @@ fun DocumentViewerScreen(
         }
     }
 
+    var pendingDocExportSessionId by remember { mutableStateOf<Long?>(null) }
+    var pendingDocExportId by remember { mutableStateOf<String?>(null) }
+
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(document.mimeType)
     ) { uri ->
+        val expectedSessionId = pendingDocExportSessionId
+        val expectedDocId = pendingDocExportId
+        pendingDocExportSessionId = null
+        pendingDocExportId = null
         if (uri != null) {
+            if (expectedSessionId == null || viewModel.currentSessionId() != expectedSessionId || expectedDocId != document.id) {
+                scope.launch {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                    }
+                    runCatching { snackbarHostState.showSnackbar("Vault session changed. Export cancelled.") }
+                }
+                return@rememberLauncherForActivityResult
+            }
             exportJob?.cancel()
             isExporting = true
             exportJob = scope.launch(Dispatchers.IO) {
@@ -170,7 +186,8 @@ fun DocumentViewerScreen(
                         val written = viewModel.exportDecryptedDocumentToStream(
                             documentRecord = document,
                             outputStream = os,
-                            isCancelled = { !isActive }
+                            expectedSessionId = expectedSessionId,
+                            isCancelled = { !isActive || viewModel.currentSessionId() != expectedSessionId }
                         )
                         ensureActive()
                         if (written != document.originalSizeBytes) {
@@ -333,8 +350,17 @@ fun DocumentViewerScreen(
             // Export & Cancel Controls
             Button(
                 onClick = {
+                    val sid = viewModel.currentSessionId() ?: return@Button
+                    pendingDocExportSessionId = sid
+                    pendingDocExportId = document.id
                     viewModel.grantFilePickerImmunity()
-                    exportLauncher.launch(document.originalFileName.ifBlank { "${document.title}.bin" })
+                    val displayName = com.tpeditz.privatevault.v2.ui.VaultExportHelper.resolveExportDisplayName(
+                        originalFileName = document.originalFileName,
+                        title = document.title,
+                        mimeType = document.mimeType,
+                        fallbackBase = "vault_document"
+                    )
+                    exportLauncher.launch(displayName)
                 },
                 enabled = !isLoading && !isExporting && loadError == null,
                 modifier = Modifier.fillMaxWidth()

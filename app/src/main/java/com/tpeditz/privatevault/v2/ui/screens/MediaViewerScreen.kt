@@ -2,8 +2,12 @@ package com.tpeditz.privatevault.v2.ui.screens
 
 import android.graphics.BitmapFactory
 import android.media.MediaPlayer
+import android.os.Build
+import android.provider.DocumentsContract
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -21,7 +25,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.material3.AlertDialog
@@ -45,6 +51,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +61,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,11 +69,18 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.tpeditz.privatevault.v2.data.MediaKind
 import com.tpeditz.privatevault.v2.data.MediaRecord
 import com.tpeditz.privatevault.v2.security.StreamingMediaCryptoEngine
+import com.tpeditz.privatevault.v2.ui.VaultErrorMapper
+import com.tpeditz.privatevault.v2.ui.VaultExportHelper
 import com.tpeditz.privatevault.v2.ui.VaultViewModel
+import com.tpeditz.privatevault.v2.ui.cleanupIncompleteDocumentExport
+import com.tpeditz.privatevault.v2.ui.components.BulkExportDisclosureDialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Arrays
 
@@ -97,6 +112,113 @@ fun MediaViewerScreen(
     }
 
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingExportAction by remember { mutableStateOf<String?>(null) } // "gallery" | "files"
+    var pendingFileExportSessionId by remember { mutableStateOf<Long?>(null) }
+    var pendingFileExportMediaId by remember { mutableStateOf<String?>(null) }
+    var isExporting by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(mediaRecord.mimeType.ifBlank { "*/*" })
+    ) { uri ->
+        val expectedSessionId = pendingFileExportSessionId
+        val expectedMediaId = pendingFileExportMediaId
+        pendingFileExportSessionId = null
+        pendingFileExportMediaId = null
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (expectedSessionId == null || viewModel.currentSessionId() != expectedSessionId || expectedMediaId != mediaRecord.id) {
+            scope.launch {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+                }
+                android.widget.Toast.makeText(context, "Vault session changed. Export cancelled.", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            return@rememberLauncherForActivityResult
+        }
+        isExporting = true
+        scope.launch {
+            var exportCompleted = false
+            try {
+                val written = withContext(Dispatchers.IO) {
+                    val os = context.contentResolver.openOutputStream(uri)
+                        ?: throw IllegalStateException("Could not open export destination")
+                    os.use { stream ->
+                        viewModel.exportDecryptedMediaToStream(
+                            mediaRecord = mediaRecord,
+                            outputStream = stream,
+                            expectedSessionId = expectedSessionId,
+                            isCancelled = { !isActive || viewModel.currentSessionId() != expectedSessionId }
+                        )
+                    }
+                }
+                if (mediaRecord.originalSizeBytes > 0L && written != mediaRecord.originalSizeBytes) {
+                    throw IllegalStateException("Incomplete media export.")
+                }
+                exportCompleted = true
+                android.widget.Toast.makeText(context, "Exported to Files", android.widget.Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    cleanupIncompleteDocumentExport(exportCompleted) {
+                        DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    }
+                }
+                throw e
+            } catch (e: Exception) {
+                withContext(NonCancellable + Dispatchers.IO) {
+                    cleanupIncompleteDocumentExport(exportCompleted) {
+                        DocumentsContract.deleteDocument(context.contentResolver, uri)
+                    }
+                }
+                android.widget.Toast.makeText(context, VaultErrorMapper.mapFileExportError(e), android.widget.Toast.LENGTH_LONG).show()
+            } finally {
+                isExporting = false
+            }
+        }
+    }
+
+    val activeExportAction = pendingExportAction
+    if (activeExportAction != null) {
+        val useSafForGallery = activeExportAction == "gallery" && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+        BulkExportDisclosureDialog(
+            actionLabel = if (activeExportAction == "gallery") "Save to Gallery" else "Export to Files",
+            count = 1,
+            detailNote = if (useSafForGallery) "Choose where to save this copy." else null,
+            onConfirm = {
+                pendingExportAction = null
+                if (activeExportAction == "gallery" && !useSafForGallery) {
+                    isExporting = true
+                    viewModel.saveMediaListToGallery(listOf(mediaRecord)) { saved, failed, cancelled ->
+                        isExporting = false
+                        val msg = when {
+                            cancelled -> "Gallery save cancelled."
+                            failed == 0 && saved > 0 -> "Saved to Gallery"
+                            else -> "Could not save to Gallery."
+                        }
+                        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    val sid = viewModel.currentSessionId()
+                    if (sid == null) {
+                        android.widget.Toast.makeText(context, "Vault is locked.", android.widget.Toast.LENGTH_SHORT).show()
+                        return@BulkExportDisclosureDialog
+                    }
+                    pendingFileExportSessionId = sid
+                    pendingFileExportMediaId = mediaRecord.id
+                    viewModel.grantFilePickerImmunity()
+                    val fallbackBase = if (mediaRecord.mediaKind == MediaKind.VIDEO) "vault_video" else "vault_photo"
+                    val displayName = VaultExportHelper.resolveExportDisplayName(
+                        originalFileName = mediaRecord.originalFileName,
+                        title = mediaRecord.title,
+                        mimeType = mediaRecord.mimeType,
+                        fallbackBase = fallbackBase
+                    )
+                    exportFileLauncher.launch(displayName)
+                }
+            },
+            onDismiss = { pendingExportAction = null }
+        )
+    }
 
     if (showDeleteConfirm) {
         AlertDialog(
@@ -148,6 +270,20 @@ fun MediaViewerScreen(
                     }
                 },
                 actions = {
+                    if (isExporting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp).padding(end = 8.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        IconButton(onClick = { pendingExportAction = "gallery" }) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Save to Gallery", tint = Color.White)
+                        }
+                        IconButton(onClick = { pendingExportAction = "files" }) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = "Export to Files", tint = Color.White)
+                        }
+                    }
                     IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete", tint = Color.White)
                     }
