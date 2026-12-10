@@ -146,8 +146,10 @@ class MainActivity : FragmentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        // Handle Share-In intent if present
-        handleIncomingSendIntent(intent)
+        // Handle Share-In intent only on initial launch (configuration rotation must not replay consumed shares)
+        if (savedInstanceState == null) {
+            handleIncomingSendIntent(intent)
+        }
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -166,7 +168,11 @@ class MainActivity : FragmentActivity() {
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                        Lifecycle.Event.ON_STOP -> {
+                            if (!this@MainActivity.isChangingConfigurations) {
+                                viewModel.onAppBackgrounded()
+                            }
+                        }
                         Lifecycle.Event.ON_START -> viewModel.onAppForegrounded()
                         Lifecycle.Event.ON_RESUME -> {
                             viewModel.refreshSystemSecurityStatus()
@@ -510,6 +516,7 @@ class MainActivity : FragmentActivity() {
                                             }
                                             return@UnlockVaultScreen
                                         }
+                                        val authGeneration = viewModel.captureUnlockRequestGeneration()
                                         scope.launch {
                                             val unlockInfo = viewModel.getBiometricUnlockInfo()
                                             if (unlockInfo != null) {
@@ -528,7 +535,7 @@ class MainActivity : FragmentActivity() {
                                                                     }
                                                                     return
                                                                 }
-                                                                viewModel.unlockWithBiometric(authCipher) { success, err ->
+                                                                viewModel.unlockWithBiometric(authCipher, authGeneration) { success, err ->
                                                                     if (!success) {
                                                                         scope.launch { snackbarHostState.showSnackbar(err ?: "Biometric authentication failed. Please use your password.") }
                                                                     }
@@ -885,14 +892,20 @@ class MainActivity : FragmentActivity() {
                                             onProvisionDecoy = { primaryPwd, decoyPwd ->
                                                 viewModel.provisionDecoy(primaryPwd, decoyPwd) { ok, err ->
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(if (ok) "Decoy vault created successfully" else "Failed to create decoy: $err")
+                                                        snackbarHostState.showSnackbar(
+                                                            if (ok) "Decoy vault created successfully"
+                                                            else "Failed to create decoy: ${err ?: "Please try again."}"
+                                                        )
                                                     }
                                                 }
                                             },
                                             onDisableDecoy = { primaryPwd ->
-                                                viewModel.disableDecoy(primaryPwd) { ok ->
+                                                viewModel.disableDecoyWithResult(primaryPwd) { ok, err ->
                                                     scope.launch {
-                                                        snackbarHostState.showSnackbar(if (ok) "Decoy vault disabled" else "Failed to disable decoy: incorrect primary password")
+                                                        snackbarHostState.showSnackbar(
+                                                            if (ok) "Decoy vault disabled"
+                                                            else err ?: "Failed to disable decoy: incorrect primary password"
+                                                        )
                                                     }
                                                 }
                                             },
@@ -936,6 +949,9 @@ class MainActivity : FragmentActivity() {
                                             feedbackState = uiState.feedbackState,
                                             betaChannelOptIn = uiState.betaChannelOptIn,
                                             betaEnrollmentAllowed = uiState.betaEnrollmentAllowed,
+                                            isSubmittingFeedback = uiState.isSubmittingFeedback,
+                                            feedbackSubmissionResult = uiState.feedbackSubmissionResult,
+                                            onConsumeFeedbackSubmissionResult = { viewModel.clearFeedbackSubmissionResult() },
                                             onBack = { viewModel.navigateBack() },
                                             onSubmitFeedback = { cat, msg, contact, consent, cb ->
                                                 viewModel.submitFeedback(cat, msg, contact, consent, cb)
@@ -1394,12 +1410,12 @@ class MainActivity : FragmentActivity() {
                             )
                         }
 
-                        val incomingShared = uiState.pendingSharedText
+                        val incomingShareDraft = uiState.pendingShareDraft
                         // Update notifications live above navigation, not on the update screen.
                         // Never display them over a locked vault or interfere with lock timing.
                         if (uiState.isVaultInitialized && uiState.isUnlocked &&
                             uiState.currentSecondary !is SecondaryDestination.OtaUpdates &&
-                            incomingShared == null && uiState.pendingRestorePayload == null &&
+                            incomingShareDraft == null && uiState.pendingRestorePayload == null &&
                             uiState.backupProgressRatio == null && !uiState.isLoading) {
                             val available = otaState as? OtaState.UpdateAvailable
                             if (available?.showPromptDialog == true && uiState.automaticOtaCheckEnabled) {
@@ -1469,80 +1485,66 @@ class MainActivity : FragmentActivity() {
                             }
                         }
 
-                        if (uiState.isVaultInitialized && uiState.isUnlocked && incomingShared != null) {
-                            val trimmedShared = incomingShared.trim()
-                            val looksLikeUrl = remember(trimmedShared) {
-                                trimmedShared.startsWith("https://", ignoreCase = true) ||
-                                    trimmedShared.startsWith("http://", ignoreCase = true)
-                            }
-                            var saveAsLink by remember(incomingShared) { mutableStateOf(looksLikeUrl) }
-                            var shareTitle by remember(incomingShared) {
-                                mutableStateOf(
-                                    if (looksLikeUrl) {
-                                        runCatching { Uri.parse(trimmedShared).host }.getOrNull().orEmpty().ifBlank { "Shared Link" }
-                                    } else {
-                                        trimmedShared.lineSequence().firstOrNull { it.isNotBlank() }?.take(50) ?: "Shared Note"
-                                    }
-                                )
-                            }
-                            var shareContent by remember(incomingShared) { mutableStateOf(trimmedShared) }
-                            var shareError by remember { mutableStateOf<String?>(null) }
-
+                        if (uiState.isVaultInitialized && uiState.isUnlocked && incomingShareDraft != null) {
                             AlertDialog(
-                                onDismissRequest = { viewModel.clearPendingSharedText() },
+                                onDismissRequest = {
+                                    if (!incomingShareDraft.isSaving) {
+                                        viewModel.dismissPendingShareDraft(incomingShareDraft.id)
+                                    }
+                                },
                                 title = { Text("Save to Private Vault") },
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                             FilterChip(
-                                                selected = !saveAsLink,
-                                                onClick = { saveAsLink = false; shareError = null },
+                                                selected = !incomingShareDraft.saveAsLink,
+                                                onClick = { viewModel.updatePendingShareDraft(incomingShareDraft.id, saveAsLink = false) },
                                                 label = { Text("Note") }
                                             )
                                             FilterChip(
-                                                selected = saveAsLink,
-                                                onClick = { saveAsLink = true; shareError = null },
+                                                selected = incomingShareDraft.saveAsLink,
+                                                onClick = { viewModel.updatePendingShareDraft(incomingShareDraft.id, saveAsLink = true) },
                                                 label = { Text("Secure Link") }
                                             )
                                         }
                                         OutlinedTextField(
-                                            value = shareTitle,
-                                            onValueChange = { shareTitle = it; shareError = null },
+                                            value = incomingShareDraft.title,
+                                            onValueChange = { viewModel.updatePendingShareDraft(incomingShareDraft.id, title = it) },
                                             label = { Text("Title") },
+                                            enabled = !incomingShareDraft.isSaving,
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         OutlinedTextField(
-                                            value = shareContent,
-                                            onValueChange = { shareContent = it; shareError = null },
-                                            label = { Text(if (saveAsLink) "URL" else "Note Content") },
+                                            value = incomingShareDraft.content,
+                                            onValueChange = { viewModel.updatePendingShareDraft(incomingShareDraft.id, content = it) },
+                                            label = { Text(if (incomingShareDraft.saveAsLink) "URL" else "Note Content") },
+                                            enabled = !incomingShareDraft.isSaving,
                                             maxLines = 5,
                                             modifier = Modifier.fillMaxWidth()
                                         )
-                                        if (shareError != null) {
-                                            Text(shareError!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                        if (incomingShareDraft.errorMessage != null) {
+                                            Text(
+                                                incomingShareDraft.errorMessage!!,
+                                                color = MaterialTheme.colorScheme.error,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
                                         }
                                     }
                                 },
                                 confirmButton = {
                                     Button(
-                                        onClick = {
-                                            if (saveAsLink) {
-                                                viewModel.saveSharedTextAsLink(shareTitle, shareContent) { ok, err ->
-                                                    if (!ok) shareError = err
-                                                }
-                                            } else {
-                                                viewModel.saveSharedTextAsNote(shareTitle, shareContent) { ok, err ->
-                                                    if (!ok) shareError = err
-                                                }
-                                            }
-                                        }
+                                        enabled = !incomingShareDraft.isSaving,
+                                        onClick = { viewModel.savePendingShareDraft(incomingShareDraft.id) }
                                     ) {
-                                        Text("Save")
+                                        Text(if (incomingShareDraft.isSaving) "Saving..." else "Save")
                                     }
                                 },
                                 dismissButton = {
-                                    TextButton(onClick = { viewModel.clearPendingSharedText() }) {
+                                    TextButton(
+                                        enabled = !incomingShareDraft.isSaving,
+                                        onClick = { viewModel.dismissPendingShareDraft(incomingShareDraft.id) }
+                                    ) {
                                         Text("Cancel")
                                     }
                                 }
@@ -1561,12 +1563,24 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingSendIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        val isPlainText = intent?.type?.substringBefore(';')?.trim().equals("text/plain", ignoreCase = true)
+        if (intent?.action == Intent.ACTION_SEND && isPlainText) {
+            val sharedText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
             if (sharedText.isNotBlank()) {
                 viewModel.setPendingSharedText(sharedText)
             }
+            consumeIncomingSendIntent(intent)
         }
+    }
+
+    private fun consumeIncomingSendIntent(intent: Intent) {
+        intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_SUBJECT)
+        intent.removeExtra(Intent.EXTRA_HTML_TEXT)
+        intent.clipData = null
+        intent.action = Intent.ACTION_MAIN
+        intent.type = null
+        setIntent(intent)
     }
 
     override fun onResume() {

@@ -40,6 +40,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +53,8 @@ import androidx.compose.ui.unit.dp
 import com.tpeditz.privatevault.v2.BuildConfig
 import com.tpeditz.privatevault.v2.policy.PolicyFeedbackState
 import com.tpeditz.privatevault.v2.policy.PolicyFormatters
+import com.tpeditz.privatevault.v2.ui.FeedbackSubmissionResult
+import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -68,7 +72,10 @@ fun FeedbackScreen(
     ) -> Unit = { _, _, _, _, cb ->
         cb(false, "Feedback is currently unavailable.")
     },
-    onSubmitDisabledNotice: (String) -> Unit = {}
+    onSubmitDisabledNotice: (String) -> Unit = {},
+    isSubmittingFeedback: Boolean = false,
+    feedbackSubmissionResult: FeedbackSubmissionResult? = null,
+    onConsumeFeedbackSubmissionResult: () -> Unit = {}
 ) {
     var category by remember { mutableStateOf("suggestion") }
     var message by remember { mutableStateOf("") }
@@ -76,8 +83,49 @@ fun FeedbackScreen(
     var consentChecked by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var submissionSuccess by remember { mutableStateOf<String?>(null) }
-    var isSubmitting by remember { mutableStateOf(false) }
+    var localSubmitting by remember { mutableStateOf(false) }
     var showPreviewDialog by remember { mutableStateOf(false) }
+    var handledSubmissionResultId by remember { mutableStateOf<Long?>(null) }
+    val isActiveInComposition = remember { AtomicBoolean(true) }
+
+    DisposableEffect(Unit) {
+        isActiveInComposition.set(true)
+        onDispose {
+            isActiveInComposition.set(false)
+        }
+    }
+
+    val effectiveSubmitting = isSubmittingFeedback || localSubmitting
+
+    LaunchedEffect(isSubmittingFeedback) {
+        if (!isSubmittingFeedback) {
+            localSubmitting = false
+        }
+    }
+
+    LaunchedEffect(effectiveSubmitting) {
+        if (effectiveSubmitting) {
+            showPreviewDialog = false
+        }
+    }
+
+    LaunchedEffect(feedbackSubmissionResult?.id) {
+        val result = feedbackSubmissionResult ?: return@LaunchedEffect
+        if (handledSubmissionResultId == result.id) return@LaunchedEffect
+        handledSubmissionResultId = result.id
+        localSubmitting = false
+        if (result.isSuccess) {
+            submissionSuccess = result.message
+            validationError = null
+            message = ""
+            optionalContact = ""
+            consentChecked = false
+        } else {
+            validationError = result.message
+            submissionSuccess = null
+        }
+        onConsumeFeedbackSubmissionResult()
+    }
 
     Scaffold(
         topBar = {
@@ -184,6 +232,7 @@ fun FeedbackScreen(
                             ).forEach { (key, label) ->
                                 FilterChip(
                                     selected = category == key,
+                                    enabled = !effectiveSubmitting,
                                     onClick = { category = key; validationError = null },
                                     label = { Text(label) }
                                 )
@@ -199,6 +248,7 @@ fun FeedbackScreen(
                                     submissionSuccess = null
                                 }
                             },
+                            enabled = !effectiveSubmitting,
                             label = { Text("Message (1-${PolicyFormatters.MAX_FEEDBACK_LENGTH} chars)") },
                             minLines = 4,
                             maxLines = 8,
@@ -218,6 +268,7 @@ fun FeedbackScreen(
                                     validationError = null
                                 }
                             },
+                            enabled = !effectiveSubmitting,
                             label = { Text("Optional reply handle (optional)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
@@ -229,6 +280,7 @@ fun FeedbackScreen(
                         ) {
                             Checkbox(
                                 checked = consentChecked,
+                                enabled = !effectiveSubmitting,
                                 onCheckedChange = { consentChecked = it; validationError = null }
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -252,6 +304,7 @@ fun FeedbackScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
+                                    if (effectiveSubmitting) return@OutlinedButton
                                     val check = PolicyFormatters.validateFeedbackInput(
                                         category = category,
                                         message = message,
@@ -264,7 +317,7 @@ fun FeedbackScreen(
                                         showPreviewDialog = true
                                     }
                                 },
-                                enabled = !isSubmitting,
+                                enabled = !effectiveSubmitting,
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -274,7 +327,7 @@ fun FeedbackScreen(
 
                             Button(
                                 onClick = {
-                                    if (isSubmitting) return@Button
+                                    if (effectiveSubmitting) return@Button
                                     if (!feedbackState.isSubmissionAllowed) {
                                         onSubmitDisabledNotice(
                                             feedbackState.disabledReason
@@ -292,25 +345,34 @@ fun FeedbackScreen(
                                         validationError = check.errorMessage
                                         return@Button
                                     }
-                                    isSubmitting = true
+                                    localSubmitting = true
                                     validationError = null
                                     submissionSuccess = null
-                                    onSubmitFeedback(category, message, optionalContact, consentChecked) { ok, msg ->
-                                        isSubmitting = false
-                                        if (ok) {
-                                            submissionSuccess = msg
-                                            message = ""
-                                            optionalContact = ""
-                                            consentChecked = false
-                                        } else {
-                                            validationError = msg
+                                    try {
+                                        onSubmitFeedback(category, message, optionalContact, consentChecked) { ok, msg ->
+                                            if (!isActiveInComposition.get()) return@onSubmitFeedback
+                                            localSubmitting = false
+                                            if (ok) {
+                                                submissionSuccess = msg
+                                                validationError = null
+                                                message = ""
+                                                optionalContact = ""
+                                                consentChecked = false
+                                            } else {
+                                                validationError = msg
+                                                submissionSuccess = null
+                                            }
+                                            onConsumeFeedbackSubmissionResult()
                                         }
+                                    } catch (_: Exception) {
+                                        localSubmitting = false
+                                        validationError = "Unable to send feedback. Please try again."
                                     }
                                 },
-                                enabled = feedbackState.isSubmissionAllowed && !isSubmitting,
+                                enabled = feedbackState.isSubmissionAllowed && !effectiveSubmitting,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                if (isSubmitting) {
+                                if (effectiveSubmitting) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 } else {
                                     Text("Send")
@@ -324,7 +386,7 @@ fun FeedbackScreen(
         }
     }
 
-    if (showPreviewDialog) {
+    if (showPreviewDialog && !effectiveSubmitting) {
         AlertDialog(
             onDismissRequest = { showPreviewDialog = false },
             title = { Text("Review feedback") },

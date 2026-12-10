@@ -33,6 +33,23 @@ class UpgradeRegressionTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun sharedSaveCompletionAppliesOnlyToTheDraftThatWasSubmitted() {
+        val first = PendingShareDraft(1L, false, "First", "First share", isSaving = true)
+        val second = PendingShareDraft(2L, true, "Second", "https://example.com")
+        val stateWithNewShare = VaultUiState(pendingShareDraft = second)
+
+        assertEquals(second, stateWithNewShare.finishPendingShareSave(first.id, true, null).pendingShareDraft)
+        assertEquals(second, stateWithNewShare.finishPendingShareSave(first.id, false, "Failed").pendingShareDraft)
+
+        val stateWhileSaving = VaultUiState(pendingShareDraft = first)
+        assertEquals(null, stateWhileSaving.finishPendingShareSave(first.id, true, null).pendingShareDraft)
+        assertEquals(
+            first.copy(isSaving = false, errorMessage = "Failed"),
+            stateWhileSaving.finishPendingShareSave(first.id, false, "Failed").pendingShareDraft
+        )
+    }
+
+    @Test
     fun backupScopeLabelsAndSizeLimitErrorMappingMatchUpgradeSpec() {
         assertEquals(
             listOf(

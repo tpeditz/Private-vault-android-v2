@@ -412,7 +412,7 @@ fun StrengthAuditToolView(
             item {
                 Text("Weak Passwords to Update", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
-            items(weakItems, key = { it.id }) { cred ->
+            items(weakItems, key = { "weak_${it.id}" }) { cred ->
                 OutlinedCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -440,7 +440,7 @@ fun StrengthAuditToolView(
             item {
                 Text("Reused Passwords", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
-            items(reusedItems, key = { it.id }) { cred ->
+            items(reusedItems, key = { "reused_${it.id}" }) { cred ->
                 OutlinedCard(
                     modifier = Modifier
                         .fillMaxWidth()

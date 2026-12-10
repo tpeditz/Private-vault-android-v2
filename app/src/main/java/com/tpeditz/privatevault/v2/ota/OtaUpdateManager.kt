@@ -32,6 +32,7 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
@@ -41,6 +42,7 @@ import java.security.MessageDigest
 import java.security.cert.X509Certificate
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Self-contained HTTPS OTA Update Manager for PRIVATE VAULT V2.
@@ -90,8 +92,29 @@ class OtaUpdateManager(
     @Volatile
     private var activeDownloadCall: okhttp3.Call? = null
 
+    private val operationSequence = AtomicLong(0L)
+    private val cancelledThroughSequence = AtomicLong(0L)
+
     @Volatile
-    private var isDownloadCancelled: Boolean = false
+    private var activeDownloadSequence: Long? = null
+
+    private fun markCancelledUpTo(sequence: Long) {
+        while (true) {
+            val current = cancelledThroughSequence.get()
+            if (current >= sequence) return
+            if (cancelledThroughSequence.compareAndSet(current, sequence)) return
+        }
+    }
+
+    private fun isOperationCancelled(sequence: Long): Boolean =
+        cancelledThroughSequence.get() >= sequence
+
+    private fun abortIfCancelled(sequence: Long, store: PendingOtaDownloadStore): Boolean {
+        if (!isOperationCancelled(sequence)) return false
+        store.clear()
+        _otaState.value = OtaState.Idle
+        return true
+    }
 
     companion object {
         const val OFFICIAL_REPO = "tpeditz/Private-vault-android-v2"
@@ -288,11 +311,27 @@ class OtaUpdateManager(
                 )
                 _otaState.value = state
                 state
+            } catch (e: IllegalArgumentException) {
+                SafeVaultLogger.w("OTA", "Manifest validation failed during update check", e)
+                val state = OtaState.Error(
+                    title = "Update Could Not Be Verified",
+                    detail = "Update release metadata could not be verified."
+                )
+                _otaState.value = state
+                state
+            } catch (e: JSONException) {
+                SafeVaultLogger.w("OTA", "Manifest JSON parse failed during update check", e)
+                val state = OtaState.Error(
+                    title = "Update Could Not Be Verified",
+                    detail = "Update release metadata could not be read."
+                )
+                _otaState.value = state
+                state
             } catch (e: Exception) {
                 SafeVaultLogger.w("OTA", "Check failed", e)
                 val state = OtaState.Error(
                     title = "Update Check Failed",
-                    detail = "Could not check for updates. Check your connection."
+                    detail = "Could not check for updates."
                 )
                 _otaState.value = state
                 state
@@ -376,12 +415,17 @@ class OtaUpdateManager(
     }
 
     suspend fun startDownload(manifest: UpdateManifest): Unit = withContext(Dispatchers.IO) {
+        val opSeq = operationSequence.incrementAndGet()
         operationMutex.lock()
         try {
-            if (_otaState.value.isPendingInstallation) return@withContext
             val store = pendingStore
+            if (abortIfCancelled(opSeq, store)) return@withContext
+            if (_otaState.value.isPendingInstallation) return@withContext
+            activeDownloadSequence = opSeq
             if (policyGate != null) {
-                when (val auth = policyGate.authorizeDownloadOrInstall(manifest.versionCode, forceRefresh = true)) {
+                val auth = policyGate.authorizeDownloadOrInstall(manifest.versionCode, forceRefresh = true)
+                if (abortIfCancelled(opSeq, store)) return@withContext
+                when (auth) {
                     is InstallAuthorizationDecision.Authorized -> {
                         val parityErr = verifyManifestMatchesApprovedRelease(manifest, auth.release)
                         if (parityErr != null) {
@@ -398,7 +442,7 @@ class OtaUpdateManager(
                     }
                 }
             }
-            isDownloadCancelled = false
+            if (abortIfCancelled(opSeq, store)) return@withContext
             _otaState.value = OtaState.Downloading(manifest, 0L, manifest.sizeBytes)
 
             store.clear()
@@ -411,10 +455,18 @@ class OtaUpdateManager(
                 var finalResponse: Response? = null
 
                 while (hopCount < 5) {
+                    if (abortIfCancelled(opSeq, store)) return@withContext
                     validateDownloadHopUrl(currentUrl)
                     val request = Request.Builder().url(currentUrl).get().build()
                     val call = httpClient.newCall(request)
                     activeDownloadCall = call
+                    if (isOperationCancelled(opSeq)) {
+                        call.cancel()
+                        activeDownloadCall = null
+                        store.clear()
+                        _otaState.value = OtaState.Idle
+                        return@withContext
+                    }
                     val response = call.execute()
 
                     if (response.isRedirect) {
@@ -443,61 +495,55 @@ class OtaUpdateManager(
                         "Update package exceeds maximum supported size limit."
                     }
                     val totalBytes = if (declaredLen > 0) declaredLen else manifest.sizeBytes
+                    if (isOperationCancelled(opSeq)) {
+                        return@use
+                    }
 
                     body.byteStream().use { input ->
                         FileOutputStream(targetApk).use { output ->
                             val buffer = ByteArray(64 * 1024)
                             var bytesDownloaded = 0L
                             var read: Int
+                            var cancelledDuringRead = false
                             while (input.read(buffer).also { read = it } != -1) {
-                                if (isDownloadCancelled) {
-                                    targetApk.delete()
-                                    _otaState.value = OtaState.Idle
-                                    return@withContext
+                                if (isOperationCancelled(opSeq)) {
+                                    cancelledDuringRead = true
+                                    break
                                 }
                                 bytesDownloaded += read.toLong()
                                 require(bytesDownloaded <= MAX_APK_DOWNLOAD_BYTES) {
                                     "Update package exceeded maximum size limit during download."
                                 }
                                 output.write(buffer, 0, read)
-                                if (!isDownloadCancelled) {
+                                if (!isOperationCancelled(opSeq)) {
                                     _otaState.value = OtaState.Downloading(manifest, bytesDownloaded, totalBytes)
                                 }
                             }
-                            output.flush()
-                            output.fd.sync()
+                            if (!cancelledDuringRead) {
+                                output.flush()
+                                output.fd.sync()
+                            }
                         }
                     }
                 }
 
-                if (isDownloadCancelled) {
-                    store.clear()
-                    _otaState.value = OtaState.Idle
-                    return@withContext
-                }
+                if (abortIfCancelled(opSeq, store)) return@withContext
                 _otaState.value = OtaState.Verifying(manifest)
                 val certSha256 = verifyCandidateApkFile(targetApk, manifest)
 
-                if (isDownloadCancelled) {
-                    store.clear()
-                    _otaState.value = OtaState.Idle
-                    return@withContext
-                }
+                if (abortIfCancelled(opSeq, store)) return@withContext
                 // Commit metadata only after cryptographic verification succeeds.
                 store.save(manifest)
-                if (isDownloadCancelled) {
-                    store.clear()
-                    _otaState.value = OtaState.Idle
-                    return@withContext
-                }
+                if (abortIfCancelled(opSeq, store)) return@withContext
                 _otaState.value = pendingInstallState(manifest, targetApk, certSha256, canRequestPackageInstallsProvider())
+                if (abortIfCancelled(opSeq, store)) return@withContext
             } catch (e: CancellationException) {
                 store.clear()
                 _otaState.value = OtaState.Idle
                 throw e
             } catch (e: HttpStatusException) {
                 store.clear()
-                if (isDownloadCancelled) {
+                if (isOperationCancelled(opSeq)) {
                     _otaState.value = OtaState.Idle
                     return@withContext
                 }
@@ -509,7 +555,7 @@ class OtaUpdateManager(
                 )
             } catch (e: java.io.IOException) {
                 store.clear()
-                if (isDownloadCancelled) {
+                if (isOperationCancelled(opSeq)) {
                     _otaState.value = OtaState.Idle
                     return@withContext
                 }
@@ -521,7 +567,7 @@ class OtaUpdateManager(
                 )
             } catch (e: Exception) {
                 store.clear()
-                if (isDownloadCancelled) {
+                if (isOperationCancelled(opSeq)) {
                     _otaState.value = OtaState.Idle
                     return@withContext
                 }
@@ -542,6 +588,8 @@ class OtaUpdateManager(
                 activeDownloadCall = null
             }
         } finally {
+            activeDownloadSequence = null
+            abortIfCancelled(opSeq, pendingStore)
             operationMutex.unlock()
         }
     }
@@ -550,6 +598,7 @@ class OtaUpdateManager(
     // Also recovers a verified download after Android kills/recreates the process.
     suspend fun recheckInstallPermissionAndVerifyCandidate(): OtaState = withContext(Dispatchers.IO) {
         operationMutex.withLock {
+            val opSeq = operationSequence.incrementAndGet()
             val current = _otaState.value
             if (!current.isPendingInstallation && current !is OtaState.Idle && current !is OtaState.PolicyDeferred) {
                 return@withLock current
@@ -579,13 +628,11 @@ class OtaUpdateManager(
                 }
                 val apk = store.apkFile(parsed.versionCode)
                 val cert = verifyCandidateApkFile(apk, parsed)
-                if (isDownloadCancelled) {
-                    store.clear()
-                    _otaState.value = OtaState.Idle
-                    return@withLock OtaState.Idle
-                }
+                if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
                 if (policyGate != null) {
-                    when (val auth = policyGate.authorizeDownloadOrInstall(parsed.versionCode, forceRefresh = true)) {
+                    val auth = policyGate.authorizeDownloadOrInstall(parsed.versionCode, forceRefresh = true)
+                    if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
+                    when (auth) {
                         is InstallAuthorizationDecision.Authorized -> {
                             val parityErr = verifyManifestMatchesApprovedRelease(parsed, auth.release)
                             if (parityErr != null) {
@@ -595,24 +642,31 @@ class OtaUpdateManager(
                                     detail = parityErr
                                 )
                                 _otaState.value = errState
+                                if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
                                 return@withLock errState
                             }
                         }
                         else -> {
                             val deferred = handlePolicyAuthorizationFailure(auth, parsed.versionName, store)
                             _otaState.value = deferred
+                            if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
                             return@withLock deferred
                         }
                     }
                 }
+                if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
                 val next = pendingInstallState(parsed, apk, cert, canRequestPackageInstallsProvider())
                 _otaState.value = next
+                if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
                 next
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 store.clear()
-                if (isDownloadCancelled) return@withLock OtaState.Idle
+                if (isOperationCancelled(opSeq)) {
+                    _otaState.value = OtaState.Idle
+                    return@withLock OtaState.Idle
+                }
                 SafeVaultLogger.w("OTA", "Pending candidate re-verification failed")
                 val error = OtaState.Error(
                     title = "Update Needs Re-Download",
@@ -620,31 +674,44 @@ class OtaUpdateManager(
                     recoverableManifest = manifest
                 )
                 _otaState.value = error
+                if (abortIfCancelled(opSeq, store)) return@withLock OtaState.Idle
                 error
+            } finally {
+                abortIfCancelled(opSeq, store)
             }
         }
     }
 
     fun cancelActiveDownload() {
-        isDownloadCancelled = true
+        markCancelledUpTo(operationSequence.get())
         activeDownloadCall?.cancel()
         activeDownloadCall = null
         // An active operation performs its cleanup before releasing the mutex.
         if (operationMutex.tryLock()) {
             try {
+                markCancelledUpTo(operationSequence.get())
                 pendingStore.clear()
                 _otaState.value = OtaState.Idle
             } finally {
                 operationMutex.unlock()
             }
-        } else if (_otaState.value.isPendingInstallation || _otaState.value is OtaState.Downloading ||
-            _otaState.value is OtaState.Verifying || _otaState.value is OtaState.PolicyDeferred) {
-            _otaState.value = OtaState.Idle
+        } else {
+            markCancelledUpTo(operationSequence.get())
+            activeDownloadCall?.cancel()
+            if (activeDownloadSequence != null ||
+                _otaState.value.isPendingInstallation ||
+                _otaState.value is OtaState.Downloading ||
+                _otaState.value is OtaState.Verifying ||
+                _otaState.value is OtaState.PolicyDeferred
+            ) {
+                _otaState.value = OtaState.Idle
+            }
         }
     }
 
     suspend fun launchPackageInstaller(apkFile: File) = withContext(Dispatchers.IO) {
         operationMutex.withLock {
+            val opSeq = operationSequence.incrementAndGet()
             val ctx = context ?: return@withLock
             val current = _otaState.value
             val manifest = current.pendingManifest ?: return@withLock
@@ -654,12 +721,11 @@ class OtaUpdateManager(
             if (expectedApk != apkFile) return@withLock
             try {
                 val cert = verifyCandidateApkFile(expectedApk, manifest)
-                if (isDownloadCancelled) {
-                    store.clear()
-                    return@withLock
-                }
+                if (abortIfCancelled(opSeq, store)) return@withLock
                 if (policyGate != null) {
-                    when (val auth = policyGate.authorizeDownloadOrInstall(manifest.versionCode, forceRefresh = true)) {
+                    val auth = policyGate.authorizeDownloadOrInstall(manifest.versionCode, forceRefresh = true)
+                    if (abortIfCancelled(opSeq, store)) return@withLock
+                    when (auth) {
                         is InstallAuthorizationDecision.Authorized -> {
                             val parityErr = verifyManifestMatchesApprovedRelease(manifest, auth.release)
                             if (parityErr != null) {
@@ -677,6 +743,7 @@ class OtaUpdateManager(
                         }
                     }
                 }
+                if (abortIfCancelled(opSeq, store)) return@withLock
                 if (!canRequestPackageInstallsProvider()) {
                     _otaState.value = pendingInstallState(manifest, expectedApk, cert, false)
                     return@withLock
@@ -690,25 +757,33 @@ class OtaUpdateManager(
                 }
                 // Android's installer still requires explicit user confirmation.
                 withContext(Dispatchers.Main) main@{
-                    if (isDownloadCancelled) {
+                    if (isOperationCancelled(opSeq)) {
                         _otaState.value = OtaState.Idle
                         return@main
                     }
                     runCatching { ctx.startActivity(installIntent) }.onFailure {
-                        // Keep the candidate available for another installation attempt.
-                        _otaState.value = pendingInstallState(manifest, expectedApk, cert, canRequestPackageInstallsProvider())
+                        if (!isOperationCancelled(opSeq)) {
+                            // Keep the candidate available for another installation attempt.
+                            _otaState.value = pendingInstallState(manifest, expectedApk, cert, canRequestPackageInstallsProvider())
+                        }
                     }
                 }
-                if (isDownloadCancelled) store.clear()
+                abortIfCancelled(opSeq, store)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 store.clear()
+                if (isOperationCancelled(opSeq)) {
+                    _otaState.value = OtaState.Idle
+                    return@withLock
+                }
                 _otaState.value = OtaState.Error(
                     title = "Update Could Not Be Verified",
                     detail = "Verification failed before install. Download the update again.",
                     recoverableManifest = manifest
                 )
+            } finally {
+                abortIfCancelled(opSeq, store)
             }
         }
     }

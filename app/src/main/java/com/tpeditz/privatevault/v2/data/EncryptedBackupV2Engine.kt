@@ -115,7 +115,8 @@ object EncryptedBackupV2Engine {
         isCancelled: () -> Boolean = { false },
         onProgress: (bytesWritten: Long, totalEstimatedBytes: Long) -> Unit = { _, _ -> },
         assetExpectations: Map<String, AuthoritativeAssetExpectation> = emptyMap(),
-        exportScope: BackupExportScope = BackupExportScope.ALL_DATA
+        exportScope: BackupExportScope = BackupExportScope.ALL_DATA,
+        sourceVaultSlot: Int? = null
     ) {
         val prepared = prepareVerifiedBackupExport(
             items = items,
@@ -128,6 +129,7 @@ object EncryptedBackupV2Engine {
             assetPathResolver = assetPathResolver,
             assetExpectations = assetExpectations,
             exportScope = exportScope,
+            sourceVaultSlot = sourceVaultSlot,
             isCancelled = isCancelled
         )
 
@@ -254,7 +256,8 @@ object EncryptedBackupV2Engine {
         isCancelled: () -> Boolean = { false },
         onProgress: (bytesWritten: Long, totalEstimatedBytes: Long) -> Unit = { _, _ -> },
         assetExpectations: Map<String, AuthoritativeAssetExpectation> = emptyMap(),
-        exportScope: BackupExportScope = BackupExportScope.ALL_DATA
+        exportScope: BackupExportScope = BackupExportScope.ALL_DATA,
+        sourceVaultSlot: Int? = null
     ) {
         val prepared = prepareVerifiedBackupExport(
             items = items,
@@ -267,6 +270,7 @@ object EncryptedBackupV2Engine {
             assetPathResolver = assetPathResolver,
             assetExpectations = assetExpectations,
             exportScope = exportScope,
+            sourceVaultSlot = sourceVaultSlot,
             isCancelled = isCancelled
         )
 
@@ -453,11 +457,20 @@ object EncryptedBackupV2Engine {
         assetPathResolver: (itemId: String) -> Pair<String?, String?>,
         assetExpectations: Map<String, AuthoritativeAssetExpectation>,
         exportScope: BackupExportScope,
+        sourceVaultSlot: Int? = null,
         isCancelled: () -> Boolean
     ): PreparedBackupExport {
         require(backupPasswordChars.isNotEmpty()) { "Backup password cannot be empty." }
         require(items.size <= MAX_RECORDS) { "Record count exceeds maximum supported ($MAX_RECORDS)." }
         require(exportedAtEpochMs >= 0L) { "Invalid backup timestamp." }
+        if (sourceVaultSlot != null) {
+            require(sourceVaultSlot == 0 || sourceVaultSlot == 1) { "Invalid backup source slot: $sourceVaultSlot" }
+        }
+        val expectationSlots = assetExpectations.values.mapNotNull { it.vaultSlotForAuth }.distinct()
+        for (slot in expectationSlots) {
+            require(slot == 0 || slot == 1) { "Invalid authoritative asset slot: $slot" }
+        }
+        val effectiveSourceSlot = sourceVaultSlot ?: expectationSlots.singleOrNull()
         kdfParams.validateBounds()
         if (isCancelled()) throw CancellationException("Backup export cancelled by user.")
 
@@ -471,6 +484,9 @@ object EncryptedBackupV2Engine {
             put("appVersionName", appVersionName)
             put("applicationId", "com.tpeditz.privatevault.v2")
             put("exportScope", exportScope.name)
+            if (effectiveSourceSlot != null) {
+                put("sourceVaultSlot", effectiveSourceSlot)
+            }
         }
 
         val recordsArray = JSONArray()
@@ -604,6 +620,7 @@ object EncryptedBackupV2Engine {
                     "Backup aborted: authoritative SHA-256 mismatch for media ${media.title.ifBlank { media.id }}."
                 }
             }
+            val recordedMediaSlot = authSlot ?: effectiveSourceSlot
             val mObj = JSONObject().apply {
                 put("mediaId", media.id)
                 put("mediaSizeBytes", mediaLen)
@@ -611,6 +628,9 @@ object EncryptedBackupV2Engine {
                 put("chunkCount", media.chunkCount.coerceAtLeast(1))
                 put("ciphertextSha256", actualMediaSha)
                 put("thumbSha256", thumbSha)
+                if (recordedMediaSlot != null) {
+                    put("sourceSlot", recordedMediaSlot)
+                }
             }
             mediaEntriesArray.put(mObj)
             mediaSources.add(
@@ -708,11 +728,15 @@ object EncryptedBackupV2Engine {
                 }
             }
 
+            val recordedDocSlot = docAuthSlot ?: effectiveSourceSlot
             val dObj = JSONObject().apply {
                 put("documentId", doc.id)
                 put("docSizeBytes", docLen)
                 put("chunkCount", doc.chunkCount.coerceAtLeast(1))
                 put("ciphertextSha256", actualDocSha)
+                if (recordedDocSlot != null) {
+                    put("sourceSlot", recordedDocSlot)
+                }
             }
             docEntriesArray.put(dObj)
             docSources.add(
@@ -904,6 +928,19 @@ object EncryptedBackupV2Engine {
         }
     }
 
+    private fun parseOptionalVaultSlot(obj: JSONObject, key: String): Int? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val raw = obj.opt(key)
+        require(raw is Number && raw !is Double && raw !is Float) {
+            "Invalid vault slot metadata in backup manifest."
+        }
+        val slot = raw.toInt()
+        require(raw.toLong() == slot.toLong() && (slot == 0 || slot == 1)) {
+            "Unsupported vault slot ($slot) in backup manifest."
+        }
+        return slot
+    }
+
     private fun parseAndValidateManifestBytes(
         manifestPlaintext: ByteArray,
         expectedSchemaVersion: Int,
@@ -920,6 +957,7 @@ object EncryptedBackupV2Engine {
         require(exportedAt >= 0L) { "Invalid backup export timestamp." }
         val appVer = root.optString("appVersionName", "2.0.0")
         val appId = root.optString("applicationId", "com.tpeditz.privatevault.v2")
+        val sourceVaultSlot = parseOptionalVaultSlot(root, "sourceVaultSlot")
         val scopeStr = root.optString("exportScope", "").trim()
         val parsedScope = if (scopeStr.isNotBlank()) {
             BackupExportScope.values().firstOrNull { it.name == scopeStr }
@@ -963,6 +1001,7 @@ object EncryptedBackupV2Engine {
             items.add(decoded)
         }
 
+        val assetSourceSlots = HashMap<String, Int>()
         val mediaEntries = root.optJSONArray("mediaEntries")
         val mediaPayloadDescs = mutableListOf<MediaPayloadEntry>()
         val seenMediaEntryIds = HashSet<String>()
@@ -980,6 +1019,10 @@ object EncryptedBackupV2Engine {
                 }
                 val sha = m.getString("ciphertextSha256")
                 require(sha.length == 64) { "Invalid SHA-256 digest in media entry $mediaId." }
+                val entrySourceSlot = parseOptionalVaultSlot(m, "sourceSlot") ?: sourceVaultSlot
+                if (entrySourceSlot != null) {
+                    assetSourceSlots[mediaId] = entrySourceSlot
+                }
                 mediaPayloadDescs.add(
                     MediaPayloadEntry(
                         mediaId = mediaId,
@@ -987,7 +1030,8 @@ object EncryptedBackupV2Engine {
                         thumbSizeBytes = thumbSize,
                         chunkCount = chunkCount,
                         ciphertextSha256 = sha,
-                        thumbSha256 = m.optString("thumbSha256", "")
+                        thumbSha256 = m.optString("thumbSha256", ""),
+                        sourceSlot = entrySourceSlot
                     )
                 )
             }
@@ -1009,12 +1053,17 @@ object EncryptedBackupV2Engine {
                 }
                 val sha = d.getString("ciphertextSha256")
                 require(sha.length == 64) { "Invalid SHA-256 digest in document entry $docId." }
+                val entrySourceSlot = parseOptionalVaultSlot(d, "sourceSlot") ?: sourceVaultSlot
+                if (entrySourceSlot != null) {
+                    assetSourceSlots[docId] = entrySourceSlot
+                }
                 docPayloadDescs.add(
                     DocPayloadEntry(
                         documentId = docId,
                         docSizeBytes = docSize,
                         chunkCount = chunkCount,
-                        ciphertextSha256 = sha
+                        ciphertextSha256 = sha,
+                        sourceSlot = entrySourceSlot
                     )
                 )
             }
@@ -1060,7 +1109,9 @@ object EncryptedBackupV2Engine {
             applicationId = appId,
             items = items,
             exportScope = exportScope,
-            isExportScopeKnown = isExportScopeKnown
+            isExportScopeKnown = isExportScopeKnown,
+            sourceVaultSlot = sourceVaultSlot,
+            assetSourceSlots = assetSourceSlots
         )
         val details = KdfParamsAndPayloadEntries(
             kdfParams = kdfParams,
@@ -1665,14 +1716,16 @@ object EncryptedBackupV2Engine {
         val thumbSizeBytes: Long,
         val chunkCount: Int,
         val ciphertextSha256: String,
-        val thumbSha256: String = ""
+        val thumbSha256: String = "",
+        val sourceSlot: Int? = null
     )
 
     data class DocPayloadEntry(
         val documentId: String,
         val docSizeBytes: Long,
         val chunkCount: Int,
-        val ciphertextSha256: String
+        val ciphertextSha256: String,
+        val sourceSlot: Int? = null
     )
 
     data class KdfParamsAndPayloadEntries(

@@ -37,6 +37,7 @@ import java.util.Locale
 import java.util.concurrent.CancellationException
 import org.bouncycastle.util.encoders.Base64
 import java.util.UUID
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 
 sealed interface AuthResult {
@@ -465,7 +466,7 @@ class VaultRepository(
                 kdfParams.validateBounds()
                 enforceRestoreModeScopePolicy(staged.payload, mode, allowUnknownScopeReplace)
 
-                validateStagedAssetsForSlot(staged, VaultSessionManager.REAL_SLOT, isCancelled)
+                val assetPlan = validateAndPlanStagedAssetsForSlot(staged, VaultSessionManager.REAL_SLOT, isCancelled)
                 if (isCancelled()) throw CancellationException("First-launch restore cancelled during asset validation.")
 
                 val now = System.currentTimeMillis()
@@ -619,8 +620,10 @@ class VaultRepository(
 
                     val durableMediaRelPaths = mutableMapOf<String, Pair<String, String>>()
                     val durableDocRelPaths = mutableMapOf<String, String>()
-                    copyDurableRestoreAssets(
+                    val preparedRestoreItems = copyDurableRestoreAssets(
                         itemsToRestore = staged.payload.items,
+                        destSlotId = VaultSessionManager.REAL_SLOT,
+                        sourceSlotsByAssetId = assetPlan.sourceSlotsByAssetId,
                         commitToken = commitToken,
                         mediaDir = mediaDir,
                         thumbDir = thumbDir,
@@ -660,7 +663,7 @@ class VaultRepository(
                             persistRestoredItemsInTransaction(
                                 slotId = VaultSessionManager.REAL_SLOT,
                                 dek = realDek,
-                                itemsToRestore = staged.payload.items,
+                                itemsToRestore = preparedRestoreItems,
                                 durableMediaRelPaths = durableMediaRelPaths,
                                 durableDocRelPaths = durableDocRelPaths
                             )
@@ -710,15 +713,20 @@ class VaultRepository(
     /**
      * Unlocks the vault using the supplied password. Checks Slot 0 first, then Slot 1.
      */
-    suspend fun unlockVault(passwordChars: CharArray): AuthResult = withContext(Dispatchers.IO) {
+    suspend fun unlockVault(
+        passwordChars: CharArray,
+        authGeneration: Long = sessionManager.currentAuthRequestGeneration()
+    ): AuthResult = withContext(Dispatchers.IO) {
         kdfMutex.withLock {
+            if (!sessionManager.isAuthRequestCurrent(authGeneration)) {
+                return@withLock AuthResult.Error("Unlock interrupted by lock event.")
+            }
             ensureLockoutLoaded()
             val remainingLockout = getLockoutRemainingSeconds()
             if (remainingLockout > 0) {
                 return@withLock AuthResult.LockedOut(remainingLockout)
             }
 
-            val authGen = sessionManager.currentAuthRequestGeneration()
             val realEnv = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT)
                 ?: return@withLock AuthResult.Error("Vault is not initialized.")
             val decoyEnv = dao.getEnvelopeForSlot(VaultSessionManager.DECOY_SLOT)
@@ -819,10 +827,13 @@ class VaultRepository(
                     }
                 }
 
+                if (!sessionManager.isAuthRequestCurrent(authGeneration)) {
+                    return@withLock AuthResult.Error("Unlock interrupted by lock event.")
+                }
                 val matchedReal = realPayload?.takeIf { it.isActiveVault }
                 if (matchedReal != null) {
                     val session = sessionManager.openSessionIfGenerationMatches(
-                        expectedAuthGeneration = authGen,
+                        expectedAuthGeneration = authGeneration,
                         slotId = VaultSessionManager.REAL_SLOT,
                         dekBytes = matchedReal.dekBytes,
                         isDecoyConfiguredInRealVault = matchedReal.isDecoyPolicyEnabled
@@ -838,7 +849,7 @@ class VaultRepository(
                 val matchedDecoy = decoyPayload?.takeIf { it.isActiveVault }
                 if (matchedDecoy != null) {
                     val session = sessionManager.openSessionIfGenerationMatches(
-                        expectedAuthGeneration = authGen,
+                        expectedAuthGeneration = authGeneration,
                         slotId = VaultSessionManager.DECOY_SLOT,
                         dekBytes = matchedDecoy.dekBytes,
                         isDecoyConfiguredInRealVault = false
@@ -877,14 +888,19 @@ class VaultRepository(
     /**
      * Unlocks Slot 0 using Android Keystore wrapped biometric key.
      */
-    suspend fun unlockWithBiometric(cipher: Cipher): AuthResult = withContext(Dispatchers.IO) {
+    suspend fun unlockWithBiometric(
+        cipher: Cipher,
+        authGeneration: Long = sessionManager.currentAuthRequestGeneration()
+    ): AuthResult = withContext(Dispatchers.IO) {
+        if (!sessionManager.isAuthRequestCurrent(authGeneration)) {
+            return@withContext AuthResult.Error("Unlock interrupted by lock event.")
+        }
         ensureLockoutLoaded()
         val remainingLockout = getLockoutRemainingSeconds()
         if (remainingLockout > 0) {
             return@withContext AuthResult.LockedOut(remainingLockout)
         }
 
-        val authGen = sessionManager.currentAuthRequestGeneration()
         val realEnv = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT)
             ?: return@withContext AuthResult.Error("Vault not initialized.")
         val bioWrapped = realEnv.biometricWrappedDek
@@ -894,7 +910,7 @@ class VaultRepository(
         try {
             dekBytes = BiometricKeystoreManager.unwrapDekWithCipher(cipher, bioWrapped)
             val session = sessionManager.openSessionIfGenerationMatches(
-                expectedAuthGeneration = authGen,
+                expectedAuthGeneration = authGeneration,
                 slotId = VaultSessionManager.REAL_SLOT,
                 dekBytes = dekBytes,
                 isDecoyConfiguredInRealVault = false
@@ -958,10 +974,10 @@ class VaultRepository(
         }
     }
 
-    private fun unwrapEnvelopeWithLegacyFallback(
+    private fun unwrapEnvelopeWithKekAndLegacyFallback(
         passwordChars: CharArray,
         envelope: VaultEnvelopeEntity
-    ): CryptoEngine.UnwrappedEnvelopePayload? {
+    ): Pair<CryptoEngine.UnwrappedEnvelopePayload, ByteArray>? {
         val params = CryptoEngine.KdfParams(
             algorithm = envelope.kdfAlgorithm,
             memoryKb = envelope.kdfMemoryKb,
@@ -969,6 +985,7 @@ class VaultRepository(
             parallelism = envelope.kdfParallelism
         )
         var kek: ByteArray? = null
+        var succeeded = false
         return try {
             kek = CryptoEngine.deriveKeyArgon2id(
                 passwordChars = passwordChars,
@@ -1001,10 +1018,26 @@ class VaultRepository(
                     wrappedCiphertext = envelope.wrappedPayloadCiphertext
                 )
             }
-            payload
+            if (payload != null) {
+                succeeded = true
+                payload to kek!!
+            } else {
+                null
+            }
         } finally {
-            kek?.let { Arrays.fill(it, 0.toByte()) }
+            if (!succeeded) {
+                kek?.let { Arrays.fill(it, 0.toByte()) }
+            }
         }
+    }
+
+    private fun unwrapEnvelopeWithLegacyFallback(
+        passwordChars: CharArray,
+        envelope: VaultEnvelopeEntity
+    ): CryptoEngine.UnwrappedEnvelopePayload? {
+        val pair = unwrapEnvelopeWithKekAndLegacyFallback(passwordChars, envelope) ?: return null
+        Arrays.fill(pair.second, 0.toByte())
+        return pair.first
     }
 
     /**
@@ -1028,7 +1061,7 @@ class VaultRepository(
                     java.text.Normalizer.normalize(String(primaryPasswordChars), java.text.Normalizer.Form.NFC) !=
                     java.text.Normalizer.normalize(String(decoyPasswordChars), java.text.Normalizer.Form.NFC)) { "Choose a different vault password." }
             val realEnv = dao.getEnvelopeForSlot(VaultSessionManager.REAL_SLOT) ?: return@withLock false
-            val decoyEnv = dao.getEnvelopeForSlot(VaultSessionManager.DECOY_SLOT) ?: return@withLock false
+            dao.getEnvelopeForSlot(VaultSessionManager.DECOY_SLOT) ?: return@withLock false
 
             // Ensure the proposed decoy password does not match the primary vault envelope (including legacy non-NFC).
             val collisionWithReal = unwrapEnvelopeWithLegacyFallback(decoyPasswordChars, realEnv)
@@ -1044,137 +1077,121 @@ class VaultRepository(
                 iterations = realEnv.kdfIterations,
                 parallelism = realEnv.kdfParallelism
             )
-            var realPayload = unwrapEnvelopeWithLegacyFallback(primaryPasswordChars, realEnv)
-            if (realPayload == null || !realPayload.isActiveVault) {
-                realPayload?.wipe()
+            val unwrappedReal = unwrapEnvelopeWithKekAndLegacyFallback(primaryPasswordChars, realEnv)
+                ?: return@withLock false
+            val realPayload = unwrappedReal.first
+            val effectiveRealKek = unwrappedReal.second
+            if (!realPayload.isActiveVault) {
+                Arrays.fill(effectiveRealKek, 0.toByte())
+                realPayload.wipe()
                 return@withLock false
             }
-            val realKek = CryptoEngine.deriveKeyArgon2id(
-                passwordChars = primaryPasswordChars,
-                salt = realEnv.kdfSalt,
-                params = realParams,
-                normalizeUnicodeNfc = true
-            )
-            val useLegacyNonNfc = CryptoEngine.unwrapEnvelopePayloadOrNull(
-                kekBytes = realKek,
-                nonce = realEnv.envelopeNonce,
-                slotId = VaultSessionManager.REAL_SLOT,
-                envelopeVersion = realEnv.envelopeVersion,
-                params = realParams,
-                wrappedCiphertext = realEnv.wrappedPayloadCiphertext
-            ) == null
-            if (useLegacyNonNfc) {
-                Arrays.fill(realKek, 0.toByte())
-            }
-            val effectiveRealKek = if (useLegacyNonNfc) {
-                CryptoEngine.deriveKeyArgon2id(
-                    passwordChars = primaryPasswordChars,
-                    salt = realEnv.kdfSalt,
+
+            var decoyKek: ByteArray? = null
+            var decoyDek: ByteArray? = null
+            try {
+                // Update Slot 0 envelope to set decoyPolicyFlag = 1 and clear biometric
+                val updatedRealPayload = realPayload.copy(decoyPolicyFlag = CryptoEngine.DECOY_POLICY_ENABLED)
+                val newRealNonce = CryptoEngine.generateNonce()
+                val newWrappedReal = CryptoEngine.wrapEnvelopePayload(
+                    kekBytes = effectiveRealKek,
+                    nonce = newRealNonce,
+                    slotId = VaultSessionManager.REAL_SLOT,
+                    envelopeVersion = realEnv.envelopeVersion,
                     params = realParams,
-                    normalizeUnicodeNfc = false
+                    payload = updatedRealPayload
                 )
-            } else realKek
 
-            // Update Slot 0 envelope to set decoyPolicyFlag = 1 and clear biometric
-            val updatedRealPayload = realPayload.copy(decoyPolicyFlag = CryptoEngine.DECOY_POLICY_ENABLED)
-            val newRealNonce = CryptoEngine.generateNonce()
-            val newWrappedReal = CryptoEngine.wrapEnvelopePayload(
-                kekBytes = effectiveRealKek,
-                nonce = newRealNonce,
-                slotId = VaultSessionManager.REAL_SLOT,
-                envelopeVersion = realEnv.envelopeVersion,
-                params = realParams,
-                payload = updatedRealPayload
-            )
-            Arrays.fill(effectiveRealKek, 0.toByte())
-            realPayload.wipe()
+                val updatedRealEnv = realEnv.copy(
+                    envelopeNonce = newRealNonce,
+                    wrappedPayloadCiphertext = newWrappedReal,
+                    biometricNonce = null,
+                    biometricWrappedDek = null
+                )
 
-            val updatedRealEnv = realEnv.copy(
-                envelopeNonce = newRealNonce,
-                wrappedPayloadCiphertext = newWrappedReal,
-                biometricNonce = null,
-                biometricWrappedDek = null
-            )
+                // Provision Slot 1 (Decoy)
+                val decoyParams = CryptoEngine.KdfParams()
+                val decoySalt = CryptoEngine.generateSalt()
+                val decoyNonce = CryptoEngine.generateNonce()
+                decoyDek = CryptoEngine.generateDek()
+                decoyKek = CryptoEngine.deriveKeyArgon2id(decoyPasswordChars, decoySalt, decoyParams)
 
-            // Provision Slot 1 (Decoy)
-            val decoyParams = CryptoEngine.KdfParams()
-            val decoySalt = CryptoEngine.generateSalt()
-            val decoyNonce = CryptoEngine.generateNonce()
-            val decoyDek = CryptoEngine.generateDek()
-            val decoyKek = CryptoEngine.deriveKeyArgon2id(decoyPasswordChars, decoySalt, decoyParams)
-
-            val now = System.currentTimeMillis()
-            val decoyPayload = CryptoEngine.UnwrappedEnvelopePayload(
-                slotRoleFlag = CryptoEngine.SLOT_ROLE_ACTIVE,
-                decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED,
-                createdAtEpochMs = now,
-                rotatedAtEpochMs = now,
-                dekBytes = decoyDek
-            )
-            val wrappedDecoy = CryptoEngine.wrapEnvelopePayload(
-                kekBytes = decoyKek,
-                nonce = decoyNonce,
-                slotId = VaultSessionManager.DECOY_SLOT,
-                envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
-                params = decoyParams,
-                payload = decoyPayload
-            )
-            Arrays.fill(decoyKek, 0.toByte())
-
-            val updatedDecoyEnv = VaultEnvelopeEntity(
-                slotId = VaultSessionManager.DECOY_SLOT,
-                envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
-                kdfAlgorithm = decoyParams.algorithm,
-                kdfSalt = decoySalt,
-                kdfMemoryKb = decoyParams.memoryKb,
-                kdfIterations = decoyParams.iterations,
-                kdfParallelism = decoyParams.parallelism,
-                envelopeNonce = decoyNonce,
-                wrappedPayloadCiphertext = wrappedDecoy
-            )
-
-            // Default folders for Decoy slot
-            val decoyFolders = listOf(
-                VaultFolder(
-                    id = UUID.randomUUID().toString(),
-                    name = VaultFolder.DEFAULT_FOLDER_NAME,
-                    scope = FolderScope.NOTES,
+                val now = System.currentTimeMillis()
+                val decoyPayload = CryptoEngine.UnwrappedEnvelopePayload(
+                    slotRoleFlag = CryptoEngine.SLOT_ROLE_ACTIVE,
+                    decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED,
                     createdAtEpochMs = now,
-                    updatedAtEpochMs = now
-                ),
-                VaultFolder(
-                    id = UUID.randomUUID().toString(),
-                    name = VaultFolder.DEFAULT_FOLDER_NAME,
-                    scope = FolderScope.CREDENTIALS,
-                    createdAtEpochMs = now,
-                    updatedAtEpochMs = now
+                    rotatedAtEpochMs = now,
+                    dekBytes = decoyDek
                 )
-            )
-            val seedRecords = decoyFolders.map { folder ->
-                val encoded = VaultRecordCodec.encode(folder)
-                val nonce = CryptoEngine.generateNonce()
-                val aad = CryptoEngine.buildRecordAad(VaultSessionManager.DECOY_SLOT, folder.id)
-                val cipher = CryptoEngine.encryptAesGcm(decoyDek, nonce, encoded, aad)
-                EncryptedRecordEntity(
-                    recordId = folder.id,
-                    vaultSlot = VaultSessionManager.DECOY_SLOT,
-                    schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION,
-                    nonce = nonce,
-                    ciphertext = cipher
+                val wrappedDecoy = CryptoEngine.wrapEnvelopePayload(
+                    kekBytes = decoyKek,
+                    nonce = decoyNonce,
+                    slotId = VaultSessionManager.DECOY_SLOT,
+                    envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
+                    params = decoyParams,
+                    payload = decoyPayload
                 )
+
+                val updatedDecoyEnv = VaultEnvelopeEntity(
+                    slotId = VaultSessionManager.DECOY_SLOT,
+                    envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
+                    kdfAlgorithm = decoyParams.algorithm,
+                    kdfSalt = decoySalt,
+                    kdfMemoryKb = decoyParams.memoryKb,
+                    kdfIterations = decoyParams.iterations,
+                    kdfParallelism = decoyParams.parallelism,
+                    envelopeNonce = decoyNonce,
+                    wrappedPayloadCiphertext = wrappedDecoy
+                )
+
+                // Default folders for Decoy slot
+                val decoyFolders = listOf(
+                    VaultFolder(
+                        id = UUID.randomUUID().toString(),
+                        name = VaultFolder.DEFAULT_FOLDER_NAME,
+                        scope = FolderScope.NOTES,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now
+                    ),
+                    VaultFolder(
+                        id = UUID.randomUUID().toString(),
+                        name = VaultFolder.DEFAULT_FOLDER_NAME,
+                        scope = FolderScope.CREDENTIALS,
+                        createdAtEpochMs = now,
+                        updatedAtEpochMs = now
+                    )
+                )
+                val seedRecords = decoyFolders.map { folder ->
+                    val encoded = VaultRecordCodec.encode(folder)
+                    val nonce = CryptoEngine.generateNonce()
+                    val aad = CryptoEngine.buildRecordAad(VaultSessionManager.DECOY_SLOT, folder.id)
+                    val cipher = CryptoEngine.encryptAesGcm(decoyDek, nonce, encoded, aad)
+                    EncryptedRecordEntity(
+                        recordId = folder.id,
+                        vaultSlot = VaultSessionManager.DECOY_SLOT,
+                        schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION,
+                        nonce = nonce,
+                        ciphertext = cipher
+                    )
+                }
+
+                require(sessionManager.requireUnlockedSession().sessionId == activeSession.sessionId) { "Vault session changed." }
+                dao.provisionOrResetDecoyAtomically(
+                    updatedRealEnvelope = updatedRealEnv,
+                    updatedDecoyEnvelope = updatedDecoyEnv,
+                    decoySlotId = VaultSessionManager.DECOY_SLOT,
+                    seedRecords = seedRecords
+                )
+                BiometricKeystoreManager.deleteBiometricKey()
+                sessionManager.refreshRealDecoyPolicy(activeSession.sessionId, true)
+                true
+            } finally {
+                Arrays.fill(effectiveRealKek, 0.toByte())
+                realPayload.wipe()
+                decoyKek?.let { Arrays.fill(it, 0.toByte()) }
+                decoyDek?.let { Arrays.fill(it, 0.toByte()) }
             }
-            Arrays.fill(decoyDek, 0.toByte())
-
-            require(sessionManager.requireUnlockedSession().sessionId == activeSession.sessionId) { "Vault session changed." }
-            dao.provisionOrResetDecoyAtomically(
-                updatedRealEnvelope = updatedRealEnv,
-                updatedDecoyEnvelope = updatedDecoyEnv,
-                decoySlotId = VaultSessionManager.DECOY_SLOT,
-                seedRecords = seedRecords
-            )
-            BiometricKeystoreManager.deleteBiometricKey()
-            sessionManager.refreshRealDecoyPolicy(activeSession.sessionId, true)
-            true
             }
         }
     }
@@ -1202,98 +1219,110 @@ class VaultRepository(
                 iterations = realEnv.kdfIterations,
                 parallelism = realEnv.kdfParallelism
             )
-            val realKek = CryptoEngine.deriveKeyArgon2id(primaryPasswordChars, realEnv.kdfSalt, realParams)
-            val realPayload = CryptoEngine.unwrapEnvelopePayloadOrNull(
-                kekBytes = realKek,
-                nonce = realEnv.envelopeNonce,
-                slotId = VaultSessionManager.REAL_SLOT,
-                envelopeVersion = realEnv.envelopeVersion,
-                params = realParams,
-                wrappedCiphertext = realEnv.wrappedPayloadCiphertext
-            )
-            if (realPayload == null) {
-                Arrays.fill(realKek, 0.toByte())
+            val unwrappedReal = unwrapEnvelopeWithKekAndLegacyFallback(primaryPasswordChars, realEnv)
+                ?: return@withLock false
+            val realPayload = unwrappedReal.first
+            val effectiveRealKek = unwrappedReal.second
+            if (!realPayload.isActiveVault) {
+                Arrays.fill(effectiveRealKek, 0.toByte())
+                realPayload.wipe()
                 return@withLock false
             }
 
-            val updatedRealPayload = realPayload.copy(decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED)
-            val newRealNonce = CryptoEngine.generateNonce()
-            val newWrappedReal = CryptoEngine.wrapEnvelopePayload(
-                kekBytes = realKek,
-                nonce = newRealNonce,
-                slotId = VaultSessionManager.REAL_SLOT,
-                envelopeVersion = realEnv.envelopeVersion,
-                params = realParams,
-                payload = updatedRealPayload
-            )
-            Arrays.fill(realKek, 0.toByte())
-            realPayload.wipe()
+            var dummyKek: ByteArray? = null
+            var dummyDek: ByteArray? = null
+            try {
+                val updatedRealPayload = realPayload.copy(decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED)
+                val newRealNonce = CryptoEngine.generateNonce()
+                val newWrappedReal = CryptoEngine.wrapEnvelopePayload(
+                    kekBytes = effectiveRealKek,
+                    nonce = newRealNonce,
+                    slotId = VaultSessionManager.REAL_SLOT,
+                    envelopeVersion = realEnv.envelopeVersion,
+                    params = realParams,
+                    payload = updatedRealPayload
+                )
 
-            val updatedRealEnv = realEnv.copy(
-                envelopeNonce = newRealNonce,
-                wrappedPayloadCiphertext = newWrappedReal
-            )
+                val updatedRealEnv = realEnv.copy(
+                    envelopeNonce = newRealNonce,
+                    wrappedPayloadCiphertext = newWrappedReal
+                )
 
-            // Sealed dummy envelope for Slot 1
-            val dummyKek = CryptoEngine.randomBytes(CryptoEngine.DEK_BYTES)
-            val dummyDek = CryptoEngine.generateDek()
-            val dummyNonce = CryptoEngine.generateNonce()
-            val dummyParams = CryptoEngine.KdfParams()
-            val now = System.currentTimeMillis()
+                // Sealed dummy envelope for Slot 1
+                dummyKek = CryptoEngine.randomBytes(CryptoEngine.DEK_BYTES)
+                dummyDek = CryptoEngine.generateDek()
+                val dummySalt = CryptoEngine.generateSalt()
+                val dummyNonce = CryptoEngine.generateNonce()
+                val dummyParams = CryptoEngine.KdfParams()
+                val now = System.currentTimeMillis()
 
-            val dummyPayload = CryptoEngine.UnwrappedEnvelopePayload(
-                slotRoleFlag = CryptoEngine.SLOT_ROLE_DUMMY,
-                decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED,
-                createdAtEpochMs = now,
-                rotatedAtEpochMs = now,
-                dekBytes = dummyDek
-            )
-            val wrappedDecoy = CryptoEngine.wrapEnvelopePayload(
-                kekBytes = dummyKek,
-                nonce = dummyNonce,
-                slotId = VaultSessionManager.DECOY_SLOT,
-                envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
-                params = dummyParams,
-                payload = dummyPayload
-            )
+                val dummyPayload = CryptoEngine.UnwrappedEnvelopePayload(
+                    slotRoleFlag = CryptoEngine.SLOT_ROLE_DUMMY,
+                    decoyPolicyFlag = CryptoEngine.DECOY_POLICY_DISABLED,
+                    createdAtEpochMs = now,
+                    rotatedAtEpochMs = now,
+                    dekBytes = dummyDek
+                )
+                val wrappedDecoy = CryptoEngine.wrapEnvelopePayload(
+                    kekBytes = dummyKek,
+                    nonce = dummyNonce,
+                    slotId = VaultSessionManager.DECOY_SLOT,
+                    envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
+                    params = dummyParams,
+                    payload = dummyPayload
+                )
 
-            val updatedDecoyEnv = decoyEnv.copy(
-                envelopeNonce = dummyNonce,
-                wrappedPayloadCiphertext = wrappedDecoy
-            )
+                val updatedDecoyEnv = decoyEnv.copy(
+                    envelopeVersion = CryptoEngine.ENVELOPE_VERSION,
+                    kdfAlgorithm = dummyParams.algorithm,
+                    kdfSalt = dummySalt,
+                    kdfMemoryKb = dummyParams.memoryKb,
+                    kdfIterations = dummyParams.iterations,
+                    kdfParallelism = dummyParams.parallelism,
+                    envelopeNonce = dummyNonce,
+                    wrappedPayloadCiphertext = wrappedDecoy,
+                    biometricNonce = null,
+                    biometricWrappedDek = null
+                )
 
-            val decoyMediaFiles = dao.getAllMediaFileEntitiesForSlot(VaultSessionManager.DECOY_SLOT)
-            val decoyDocFiles = dao.getAllDocumentFileEntitiesForSlot(VaultSessionManager.DECOY_SLOT)
-            val candidateObsoleteDecoyFiles = buildList<File> {
-                decoyMediaFiles.forEach { entity ->
-                    runCatching { VaultFileSafety.requireWithin(filesDir, File(filesDir, entity.relativeMediaPath)) }.getOrNull()?.let { add(it) }
-                    runCatching { VaultFileSafety.requireWithin(filesDir, File(filesDir, entity.relativeThumbPath)) }.getOrNull()?.let { add(it) }
-                }
-                decoyDocFiles.forEach { entity ->
-                    runCatching { VaultFileSafety.requireWithin(filesDir, File(filesDir, entity.relativeFilePath)) }.getOrNull()?.let { add(it) }
-                }
-            }
-
-            require(sessionManager.requireUnlockedSession().sessionId == activeSession.sessionId) { "Vault session changed." }
-            dao.disableDecoyAtomically(
-                updatedRealEnvelope = updatedRealEnv,
-                dummyDecoyEnvelope = updatedDecoyEnv,
-                decoySlotId = VaultSessionManager.DECOY_SLOT
-            )
-            sessionManager.refreshRealDecoyPolicy(activeSession.sessionId, false)
-
-            // Clean orphaned Slot 1 ciphertext files only after the atomic DB commit succeeds,
-            // strictly protecting any path referenced by Slot 0.
-            runCatching {
-                val authoritativePaths = getAuthoritativeReferencedCanonicalPaths()
-                for (obsolete in candidateObsoleteDecoyFiles) {
-                    val canon = runCatching { obsolete.canonicalPath }.getOrNull()
-                    if (obsolete.exists() && canon != null && !authoritativePaths.contains(canon)) {
-                        obsolete.delete()
+                val decoyMediaFiles = dao.getAllMediaFileEntitiesForSlot(VaultSessionManager.DECOY_SLOT)
+                val decoyDocFiles = dao.getAllDocumentFileEntitiesForSlot(VaultSessionManager.DECOY_SLOT)
+                val candidateObsoleteDecoyFiles = buildList<File> {
+                    decoyMediaFiles.forEach { entity ->
+                        runCatching { VaultFileSafety.requireWithin(filesDir, File(filesDir, entity.relativeMediaPath)) }.getOrNull()?.let { add(it) }
+                        runCatching { VaultFileSafety.requireWithin(filesDir, File(filesDir, entity.relativeThumbPath)) }.getOrNull()?.let { add(it) }
+                    }
+                    decoyDocFiles.forEach { entity ->
+                        runCatching { VaultFileSafety.requireWithin(filesDir, File(filesDir, entity.relativeFilePath)) }.getOrNull()?.let { add(it) }
                     }
                 }
+
+                require(sessionManager.requireUnlockedSession().sessionId == activeSession.sessionId) { "Vault session changed." }
+                dao.disableDecoyAtomically(
+                    updatedRealEnvelope = updatedRealEnv,
+                    dummyDecoyEnvelope = updatedDecoyEnv,
+                    decoySlotId = VaultSessionManager.DECOY_SLOT
+                )
+                sessionManager.refreshRealDecoyPolicy(activeSession.sessionId, false)
+
+                // Clean orphaned Slot 1 ciphertext files only after the atomic DB commit succeeds,
+                // strictly protecting any path referenced by Slot 0.
+                runCatching {
+                    val authoritativePaths = getAuthoritativeReferencedCanonicalPaths()
+                    for (obsolete in candidateObsoleteDecoyFiles) {
+                        val canon = runCatching { obsolete.canonicalPath }.getOrNull()
+                        if (obsolete.exists() && canon != null && !authoritativePaths.contains(canon)) {
+                            obsolete.delete()
+                        }
+                    }
+                }
+                true
+            } finally {
+                Arrays.fill(effectiveRealKek, 0.toByte())
+                realPayload.wipe()
+                dummyKek?.let { Arrays.fill(it, 0.toByte()) }
+                dummyDek?.let { Arrays.fill(it, 0.toByte()) }
             }
-            true
             }
         }
     }
@@ -2313,7 +2342,8 @@ class VaultRepository(
                     isCancelled = cancelledLambda,
                     onProgress = onProgress,
                     assetExpectations = expectations,
-                    exportScope = exportScope
+                    exportScope = exportScope,
+                    sourceVaultSlot = slotId
                 )
             } else {
                 EncryptedBackupV2Engine.createPrivacyEnhancedStreamingBackup(
@@ -2327,7 +2357,8 @@ class VaultRepository(
                     isCancelled = cancelledLambda,
                     onProgress = onProgress,
                     assetExpectations = expectations,
-                    exportScope = exportScope
+                    exportScope = exportScope,
+                    sourceVaultSlot = slotId
                 )
             }
         }
@@ -2617,27 +2648,41 @@ class VaultRepository(
         }
     }
 
-    private fun copyStreamWithSync(source: File, target: File) {
+    private fun copyStreamWithSync(
+        source: File,
+        target: File,
+        isCancelled: () -> Boolean = { false }
+    ) {
         target.parentFile?.mkdirs()
         val buf = ByteArray(64 * 1024)
-        source.inputStream().use { input ->
-            FileOutputStream(target).use { fos ->
-                var read: Int
-                while (input.read(buf).also { read = it } != -1) {
-                    fos.write(buf, 0, read)
+        try {
+            source.inputStream().use { input ->
+                FileOutputStream(target).use { fos ->
+                    var read: Int
+                    while (input.read(buf).also { read = it } != -1) {
+                        if (isCancelled()) throw CancellationException("Restore cancelled during file write.")
+                        fos.write(buf, 0, read)
+                    }
+                    fos.flush()
+                    fos.fd.sync()
                 }
-                fos.flush()
-                fos.fd.sync()
             }
+        } catch (t: Throwable) {
+            target.delete()
+            throw t
         }
     }
 
-    private fun computeFileSha256Hex(file: File): String {
+    private fun computeFileSha256Hex(
+        file: File,
+        isCancelled: () -> Boolean = { false }
+    ): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         file.inputStream().use { fis ->
             val buf = ByteArray(64 * 1024)
             var r: Int
             while (fis.read(buf).also { r = it } != -1) {
+                if (isCancelled()) throw CancellationException("Restore cancelled during verification.")
                 md.update(buf, 0, r)
             }
         }
@@ -2937,8 +2982,19 @@ class VaultRepository(
         return written
     }
 
+    private data class ValidatedStagedAssetPlan(
+        val sourceSlotsByAssetId: Map<String, Int>
+    )
+
+    private class ThumbnailAuthException(
+        message: String,
+        cause: Throwable
+    ) : IllegalArgumentException(message, cause)
+
     private fun copyDurableRestoreAssets(
         itemsToRestore: List<VaultItem>,
+        destSlotId: Int,
+        sourceSlotsByAssetId: Map<String, Int>,
         commitToken: String,
         mediaDir: File,
         thumbDir: File,
@@ -2949,40 +3005,135 @@ class VaultRepository(
         durableMediaRelPaths: MutableMap<String, Pair<String, String>>,
         durableDocRelPaths: MutableMap<String, String>,
         isCancelled: () -> Boolean
-    ) {
+    ): List<VaultItem> {
+        val preparedItems = ArrayList<VaultItem>(itemsToRestore.size)
         for (item in itemsToRestore) {
             if (isCancelled()) throw CancellationException("Restore cancelled during file write.")
-            if (item is MediaRecord) {
-                val stagedMediaFile = sequenceOf(
-                    File(stagedMediaDir, "${item.id}.pvmedia"),
-                    File(stagedMediaDir, "${item.id}.pvm")
-                ).first { it.exists() }
-                val stagedThumbFile = sequenceOf(
-                    File(stagedThumbDir, "${item.id}.pvthumb"),
-                    File(stagedThumbDir, "${item.id}.pvt")
-                ).first { it.exists() }
-                val relMediaPath = "media/${item.id}_$commitToken.pvmedia"
-                val relThumbPath = "thumbs/${item.id}_$commitToken.pvthumb"
-                val destMediaFile = File(filesDir, relMediaPath)
-                val destThumbFile = File(filesDir, relThumbPath)
-                VaultFileSafety.requireWithin(mediaDir, destMediaFile)
-                VaultFileSafety.requireWithin(thumbDir, destThumbFile)
-                copyStreamWithSync(stagedMediaFile, destMediaFile)
-                copyStreamWithSync(stagedThumbFile, destThumbFile)
-                durableMediaRelPaths[item.id] = relMediaPath to relThumbPath
-            }
-            if (item is DocumentRecord) {
-                val stagedDocFile = sequenceOf(
-                    File(stagedDocDir, "${item.id}.pvdoc"),
-                    File(stagedDocDir, "${item.id}.pvm")
-                ).first { it.exists() }
-                val relDocPath = "documents/${item.id}_$commitToken.pvdoc"
-                val destDocFile = File(filesDir, relDocPath)
-                VaultFileSafety.requireWithin(docDir, destDocFile)
-                copyStreamWithSync(stagedDocFile, destDocFile)
-                durableDocRelPaths[item.id] = relDocPath
+            when (item) {
+                is MediaRecord -> {
+                    val stagedMediaFile = sequenceOf(
+                        File(stagedMediaDir, "${item.id}.pvmedia"),
+                        File(stagedMediaDir, "${item.id}.pvm")
+                    ).first { it.exists() }
+                    val stagedThumbFile = sequenceOf(
+                        File(stagedThumbDir, "${item.id}.pvthumb"),
+                        File(stagedThumbDir, "${item.id}.pvt")
+                    ).first { it.exists() }
+                    val relMediaPath = "media/${item.id}_$commitToken.pvmedia"
+                    val relThumbPath = "thumbs/${item.id}_$commitToken.pvthumb"
+                    val destMediaFile = File(filesDir, relMediaPath)
+                    val destThumbFile = File(filesDir, relThumbPath)
+                    VaultFileSafety.requireWithin(mediaDir, destMediaFile)
+                    VaultFileSafety.requireWithin(thumbDir, destThumbFile)
+
+                    val sourceSlot = sourceSlotsByAssetId[item.id] ?: destSlotId
+                    val finalItem = if (sourceSlot == destSlotId) {
+                        copyStreamWithSync(stagedMediaFile, destMediaFile, isCancelled)
+                        copyStreamWithSync(stagedThumbFile, destThumbFile, isCancelled)
+                        item
+                    } else {
+                        val mediaKey = Base64.decode(item.fileMediaKeyBase64)
+                        val thumbKey = Base64.decode(item.thumbnailKeyBase64)
+                        try {
+                            StreamingMediaCryptoEngine.rebindEncryptedMediaFileSlot(
+                                sourceFile = stagedMediaFile,
+                                targetFile = destMediaFile,
+                                mediaId = item.id,
+                                sourceVaultSlot = sourceSlot,
+                                destVaultSlot = destSlotId,
+                                fileMediaKey = mediaKey,
+                                isCancelled = isCancelled
+                            )
+                            StreamingMediaCryptoEngine.rebindEncryptedThumbnailFileSlot(
+                                sourceThumbFile = stagedThumbFile,
+                                targetThumbFile = destThumbFile,
+                                mediaId = item.id,
+                                sourceVaultSlot = sourceSlot,
+                                destVaultSlot = destSlotId,
+                                thumbKey = thumbKey,
+                                isCancelled = isCancelled
+                            )
+                            val verifiedMedia = StreamingMediaCryptoEngine.verifyEncryptedMediaFileEveryChunk(
+                                encryptedFile = destMediaFile,
+                                mediaId = item.id,
+                                vaultSlot = destSlotId,
+                                fileMediaKey = mediaKey,
+                                isCancelled = isCancelled
+                            )
+                            StreamingMediaCryptoEngine.verifyEncryptedThumbnailFile(
+                                thumbFile = destThumbFile,
+                                mediaId = item.id,
+                                vaultSlot = destSlotId,
+                                thumbKey = thumbKey,
+                                isCancelled = isCancelled
+                            )
+                            item.copy(
+                                encryptedSizeBytes = verifiedMedia.encryptedFileBytes,
+                                chunkCount = verifiedMedia.header.totalChunks,
+                                formatVersion = verifiedMedia.header.formatVersion,
+                                ciphertextSha256Hex = verifiedMedia.ciphertextSha256Hex
+                            )
+                        } finally {
+                            Arrays.fill(mediaKey, 0.toByte())
+                            Arrays.fill(thumbKey, 0.toByte())
+                        }
+                    }
+                    durableMediaRelPaths[item.id] = relMediaPath to relThumbPath
+                    preparedItems.add(finalItem)
+                }
+
+                is DocumentRecord -> {
+                    val stagedDocFile = sequenceOf(
+                        File(stagedDocDir, "${item.id}.pvdoc"),
+                        File(stagedDocDir, "${item.id}.pvm")
+                    ).first { it.exists() }
+                    val relDocPath = "documents/${item.id}_$commitToken.pvdoc"
+                    val destDocFile = File(filesDir, relDocPath)
+                    VaultFileSafety.requireWithin(docDir, destDocFile)
+
+                    val sourceSlot = sourceSlotsByAssetId[item.id] ?: destSlotId
+                    val finalItem = if (sourceSlot == destSlotId) {
+                        copyStreamWithSync(stagedDocFile, destDocFile, isCancelled)
+                        item
+                    } else {
+                        val docKey = Base64.decode(item.fileKeyBase64)
+                        try {
+                            StreamingMediaCryptoEngine.rebindEncryptedMediaFileSlot(
+                                sourceFile = stagedDocFile,
+                                targetFile = destDocFile,
+                                mediaId = item.id,
+                                sourceVaultSlot = sourceSlot,
+                                destVaultSlot = destSlotId,
+                                fileMediaKey = docKey,
+                                isCancelled = isCancelled
+                            )
+                            val verifiedDoc = StreamingMediaCryptoEngine.verifyEncryptedMediaFileEveryChunk(
+                                encryptedFile = destDocFile,
+                                mediaId = item.id,
+                                vaultSlot = destSlotId,
+                                fileMediaKey = docKey,
+                                isCancelled = isCancelled
+                            )
+                            item.copy(
+                                encryptedSizeBytes = verifiedDoc.encryptedFileBytes,
+                                chunkCount = verifiedDoc.header.totalChunks,
+                                formatVersion = verifiedDoc.header.formatVersion,
+                                ciphertextSha256Hex = verifiedDoc.ciphertextSha256Hex
+                            )
+                        } finally {
+                            Arrays.fill(docKey, 0.toByte())
+                        }
+                    }
+                    durableDocRelPaths[item.id] = relDocPath
+                    preparedItems.add(finalItem)
+                }
+
+                else -> {
+                    preparedItems.add(item)
+                }
             }
         }
+        return preparedItems
     }
 
     private suspend fun persistRestoredItemsInTransaction(
@@ -3054,18 +3205,42 @@ class VaultRepository(
 
     /**
      * Validates all staged records, keys, SHA-256 digests, and `PVM1`/thumbnail AEAD payloads
-     * for `slotId` without requiring an unlocked vault or mutating any vault state.
+     * for `slotId` (using recorded source slot or backward-compatible slot fallback for older
+     * backups) without requiring an unlocked vault or mutating any vault state.
      */
     suspend fun validateStagedAssetsForSlot(
         staged: StagedBackupRestore,
         slotId: Int,
         isCancelled: () -> Boolean = { false }
-    ) = withContext(Dispatchers.IO) {
+    ) {
+        validateAndPlanStagedAssetsForSlot(staged, slotId, isCancelled)
+    }
+
+    private suspend fun validateAndPlanStagedAssetsForSlot(
+        staged: StagedBackupRestore,
+        destSlotId: Int,
+        isCancelled: () -> Boolean = { false }
+    ): ValidatedStagedAssetPlan = withContext(Dispatchers.IO) {
+        require(destSlotId == VaultSessionManager.REAL_SLOT || destSlotId == VaultSessionManager.DECOY_SLOT) {
+            "Restore rejected: Invalid destination vault slot ($destSlotId)."
+        }
+        staged.payload.sourceVaultSlot?.let {
+            require(it == VaultSessionManager.REAL_SLOT || it == VaultSessionManager.DECOY_SLOT) {
+                "Restore rejected: Invalid source vault slot ($it) in backup."
+            }
+        }
+        val alternateSlot = if (destSlotId == VaultSessionManager.REAL_SLOT) {
+            VaultSessionManager.DECOY_SLOT
+        } else {
+            VaultSessionManager.REAL_SLOT
+        }
+
         val stagedMediaDir = File(staged.stagingDir, "media")
         val stagedThumbDir = File(staged.stagingDir, "thumbs")
         val stagedDocDir = resolveStagedDocDir(staged.stagingDir)
         val pvm1Magic = "PVM1".toByteArray(StandardCharsets.US_ASCII)
 
+        val sourceSlotsByAssetId = HashMap<String, Int>()
         val seenIds = HashSet<String>(staged.payload.items.size)
         for (item in staged.payload.items) {
             if (isCancelled()) throw CancellationException("Restore cancelled during validation.")
@@ -3095,7 +3270,7 @@ class VaultRepository(
                 }
                 try {
                     if (item.ciphertextSha256Hex.length == 64) {
-                        val computedSha = computeFileSha256Hex(stagedMediaFile)
+                        val computedSha = computeFileSha256Hex(stagedMediaFile, isCancelled)
                         require(computedSha.equals(item.ciphertextSha256Hex, ignoreCase = true)) {
                             "Restore rejected: SHA-256 digest mismatch on media payload for ${item.id}."
                         }
@@ -3105,13 +3280,6 @@ class VaultRepository(
                     require(headerBytes.contentEquals(pvm1Magic)) {
                         "Restore rejected: Media payload for ${item.id} lacks valid PVM1 encrypted header."
                     }
-                    StreamingMediaCryptoEngine.verifyEncryptedMediaFileEveryChunk(
-                        encryptedFile = stagedMediaFile,
-                        mediaId = item.id,
-                        vaultSlot = slotId,
-                        fileMediaKey = mediaKey,
-                        isCancelled = isCancelled
-                    )
 
                     val stagedThumbFile = sequenceOf(
                         File(stagedThumbDir, "${item.id}.pvthumb"),
@@ -3120,18 +3288,65 @@ class VaultRepository(
                     require(stagedThumbFile != null && stagedThumbFile.exists() && stagedThumbFile.length() > 0L) {
                         "Restore rejected: Missing thumbnail payload file for ${item.id}."
                     }
-                    runCatching {
-                        StreamingMediaCryptoEngine.verifyEncryptedThumbnailFile(
-                            thumbFile = stagedThumbFile,
-                            mediaId = item.id,
-                            vaultSlot = slotId,
-                            thumbKey = thumbKey,
-                            isCancelled = isCancelled
-                        )
-                    }.onFailure {
-                        if (it is CancellationException) throw it
-                        throw IllegalArgumentException("Restore rejected: Thumbnail authentication failed for ${item.id}: ${it.message}", it)
+
+                    val candidateSlots = resolveCandidateSourceSlots(
+                        staged = staged,
+                        assetId = item.id,
+                        assetLabel = "media",
+                        destSlotId = destSlotId,
+                        alternateSlot = alternateSlot
+                    )
+
+                    var authenticatedSlot: Int? = null
+                    var lastAuthError: Throwable? = null
+                    for (candidateSlot in candidateSlots) {
+                        try {
+                            StreamingMediaCryptoEngine.verifyEncryptedMediaFileEveryChunk(
+                                encryptedFile = stagedMediaFile,
+                                mediaId = item.id,
+                                vaultSlot = candidateSlot,
+                                fileMediaKey = mediaKey,
+                                isCancelled = isCancelled
+                            )
+                            try {
+                                StreamingMediaCryptoEngine.verifyEncryptedThumbnailFile(
+                                    thumbFile = stagedThumbFile,
+                                    mediaId = item.id,
+                                    vaultSlot = candidateSlot,
+                                    thumbKey = thumbKey,
+                                    isCancelled = isCancelled
+                                )
+                            } catch (t: Throwable) {
+                                if (t is CancellationException) throw t
+                                throw ThumbnailAuthException(
+                                    "Restore rejected: Thumbnail authentication failed for ${item.id}: ${t.message}",
+                                    t
+                                )
+                            }
+                            authenticatedSlot = candidateSlot
+                            break
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: AEADBadTagException) {
+                            if (lastAuthError !is ThumbnailAuthException) {
+                                lastAuthError = e
+                            }
+                        } catch (e: ThumbnailAuthException) {
+                            if (e.cause is AEADBadTagException) {
+                                lastAuthError = e
+                            } else {
+                                throw IllegalArgumentException(e.message, e.cause)
+                            }
+                        }
                     }
+                    if (authenticatedSlot == null) {
+                        val err = lastAuthError
+                        if (err is ThumbnailAuthException) {
+                            throw IllegalArgumentException(err.message, err.cause)
+                        }
+                        throw (err ?: IllegalArgumentException("Restore rejected: Media authentication failed for ${item.id}."))
+                    }
+                    sourceSlotsByAssetId[item.id] = authenticatedSlot
                 } finally {
                     Arrays.fill(mediaKey, 0.toByte())
                     Arrays.fill(thumbKey, 0.toByte())
@@ -3156,7 +3371,7 @@ class VaultRepository(
                 }
                 try {
                     if (item.ciphertextSha256Hex.length == 64) {
-                        val computedSha = computeFileSha256Hex(stagedDocFile)
+                        val computedSha = computeFileSha256Hex(stagedDocFile, isCancelled)
                         require(computedSha.equals(item.ciphertextSha256Hex, ignoreCase = true)) {
                             "Restore rejected: SHA-256 digest mismatch on document payload for ${item.id}."
                         }
@@ -3166,18 +3381,56 @@ class VaultRepository(
                     require(docHeader.contentEquals(pvm1Magic)) {
                         "Restore rejected: Document payload for ${item.id} lacks valid PVM1 encrypted header."
                     }
-                    StreamingMediaCryptoEngine.verifyEncryptedMediaFileEveryChunk(
-                        encryptedFile = stagedDocFile,
-                        mediaId = item.id,
-                        vaultSlot = slotId,
-                        fileMediaKey = docKey,
-                        isCancelled = isCancelled
+
+                    val candidateSlots = resolveCandidateSourceSlots(
+                        staged = staged,
+                        assetId = item.id,
+                        assetLabel = "document",
+                        destSlotId = destSlotId,
+                        alternateSlot = alternateSlot
                     )
+
+                    var authenticatedSlot: Int? = null
+                    var lastAuthError: AEADBadTagException? = null
+                    for (candidateSlot in candidateSlots) {
+                        try {
+                            StreamingMediaCryptoEngine.verifyEncryptedMediaFileEveryChunk(
+                                encryptedFile = stagedDocFile,
+                                mediaId = item.id,
+                                vaultSlot = candidateSlot,
+                                fileMediaKey = docKey,
+                                isCancelled = isCancelled
+                            )
+                            authenticatedSlot = candidateSlot
+                            break
+                        } catch (e: AEADBadTagException) {
+                            lastAuthError = e
+                        }
+                    }
+                    if (authenticatedSlot == null) {
+                        throw (lastAuthError ?: IllegalArgumentException("Restore rejected: Document authentication failed for ${item.id}."))
+                    }
+                    sourceSlotsByAssetId[item.id] = authenticatedSlot
                 } finally {
                     Arrays.fill(docKey, 0.toByte())
                 }
             }
         }
+        ValidatedStagedAssetPlan(sourceSlotsByAssetId = sourceSlotsByAssetId)
+    }
+
+    private fun resolveCandidateSourceSlots(
+        staged: StagedBackupRestore,
+        assetId: String,
+        assetLabel: String,
+        destSlotId: Int,
+        alternateSlot: Int
+    ): List<Int> {
+        val declaredSlot = staged.payload.resolvedSourceSlotForAsset(assetId) ?: return listOf(destSlotId, alternateSlot)
+        require(declaredSlot == VaultSessionManager.REAL_SLOT || declaredSlot == VaultSessionManager.DECOY_SLOT) {
+            "Restore rejected: Invalid source slot ($declaredSlot) for $assetLabel $assetId."
+        }
+        return listOf(declaredSlot)
     }
 
     suspend fun commitRestore(
@@ -3204,7 +3457,7 @@ class VaultRepository(
             val stagedDocDir = resolveStagedDocDir(staged.stagingDir)
 
             // 1. Strict Upfront Pre-flight Validation & Authentication of All Payloads and Keys
-            validateStagedAssetsForSlot(staged, slotId, isCancelled)
+            val assetPlan = validateAndPlanStagedAssetsForSlot(staged, slotId, isCancelled)
 
             // 2. Write Validated Restored Files to Unique Durable App-Private Paths BEFORE Database Commit.
             val commitToken = UUID.randomUUID().toString().replace("-", "").take(12)
@@ -3293,8 +3546,10 @@ class VaultRepository(
                 )
                 journalWritten = true
 
-                copyDurableRestoreAssets(
+                val preparedRestoreItems = copyDurableRestoreAssets(
                     itemsToRestore = itemsToRestore,
+                    destSlotId = slotId,
+                    sourceSlotsByAssetId = assetPlan.sourceSlotsByAssetId,
                     commitToken = commitToken,
                     mediaDir = mediaDir,
                     thumbDir = thumbDir,
@@ -3345,7 +3600,7 @@ class VaultRepository(
                         report = persistRestoredItemsInTransaction(
                             slotId = slotId,
                             dek = dek,
-                            itemsToRestore = itemsToRestore,
+                            itemsToRestore = preparedRestoreItems,
                             durableMediaRelPaths = durableMediaRelPaths,
                             durableDocRelPaths = durableDocRelPaths
                         )
@@ -3449,11 +3704,12 @@ class VaultRepository(
             }
         }
 
+        var newKek: ByteArray? = null
         try {
             val newSalt = CryptoEngine.generateSalt()
             val newNonce = CryptoEngine.generateNonce()
             val newKdfParams = CryptoEngine.KdfParams()
-            val newKek = CryptoEngine.deriveKeyArgon2id(
+            newKek = CryptoEngine.deriveKeyArgon2id(
                 passwordChars = newPasswordChars,
                 salt = newSalt,
                 params = newKdfParams,
@@ -3471,6 +3727,7 @@ class VaultRepository(
                 payload = updatedPayload
             )
             Arrays.fill(newKek, 0.toByte())
+            newKek = null
 
             require(sessionManager.requireUnlockedSession().sessionId == activeSessionId) { "Vault session changed." }
             val updatedEnvelope = envelope.copy(
@@ -3491,6 +3748,7 @@ class VaultRepository(
             }
             true
         } finally {
+            newKek?.let { Arrays.fill(it, 0.toByte()) }
             unwrappedPayload.wipe()
         }
         }

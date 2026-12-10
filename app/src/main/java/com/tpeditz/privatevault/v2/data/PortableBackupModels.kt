@@ -57,8 +57,12 @@ data class BackupPayload(
     val mediaPayloads: Map<String, EmbeddedMediaPayload> = emptyMap(),
     val documentPayloads: Map<String, EmbeddedDocumentPayload> = emptyMap(),
     val exportScope: BackupExportScope = BackupExportScope.ALL_DATA,
-    val isExportScopeKnown: Boolean = false
+    val isExportScopeKnown: Boolean = false,
+    val sourceVaultSlot: Int? = null,
+    val assetSourceSlots: Map<String, Int> = emptyMap()
 ) {
+    fun resolvedSourceSlotForAsset(assetId: String): Int? =
+        assetSourceSlots[assetId] ?: sourceVaultSlot
     val legacyMediaBlobs: Map<String, EmbeddedMediaPayload> get() = mediaPayloads
     val notesCount: Int get() = items.count { it is NoteRecord }
     val credentialsCount: Int get() = items.count { it is CredentialRecord }

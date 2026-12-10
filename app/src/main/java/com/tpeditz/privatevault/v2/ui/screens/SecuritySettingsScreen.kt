@@ -47,7 +47,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.tpeditz.privatevault.v2.security.OfflinePasswordStrengthEstimator
 import com.tpeditz.privatevault.v2.security.PasswordPolicy
+import com.tpeditz.privatevault.v2.security.VaultSessionManager
 import com.tpeditz.privatevault.v2.ui.VaultUiState
+import androidx.compose.runtime.LaunchedEffect
+import java.text.Normalizer
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -79,6 +82,32 @@ fun SecuritySettingsScreen(
     var decoyPwd by remember { mutableStateOf("") }
     var confirmDecoyPwd by remember { mutableStateOf("") }
     var decoyError by remember { mutableStateOf<String?>(null) }
+
+    val isRealVaultSession = uiState.activeSlotId == VaultSessionManager.REAL_SLOT
+    var lastObservedSlotId by remember { mutableStateOf(uiState.activeSlotId) }
+
+    LaunchedEffect(uiState.activeSlotId, uiState.isDecoyPolicyConfigured) {
+        if (lastObservedSlotId != uiState.activeSlotId) {
+            lastObservedSlotId = uiState.activeSlotId
+            showChangePasswordDialog = false
+            currentMasterPwd = ""
+            newMasterPwd = ""
+            confirmNewMasterPwd = ""
+            changePwdError = null
+        }
+        if (!isRealVaultSession || uiState.isDecoyPolicyConfigured) {
+            showDecoyDialog = false
+            primaryPwdForDecoy = ""
+            decoyPwd = ""
+            confirmDecoyPwd = ""
+            decoyError = null
+        }
+        if (!isRealVaultSession || !uiState.isDecoyPolicyConfigured) {
+            showDisableDecoyDialog = false
+            primaryPwdForDisableDecoy = ""
+            disableDecoyError = null
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -181,8 +210,10 @@ fun SecuritySettingsScreen(
                                 Text(
                                     if (uiState.screenshotProtectionEnabled) {
                                         "Blocks screenshots, screen recordings, and hides previews in recent apps."
-                                    } else {
+                                    } else if (isRealVaultSession) {
                                         "Capture is permitted on unlocked screens; master-password screens remain protected."
+                                    } else {
+                                        "Capture is permitted on unlocked screens; vault password screens remain protected."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.outline
@@ -194,8 +225,7 @@ fun SecuritySettingsScreen(
                             )
                         }
 
-                        val isRealVault = uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT
-                        val showBiometricOption = isRealVault && (uiState.isBiometricSupported || uiState.isBiometricsConfigured)
+                        val showBiometricOption = isRealVaultSession && (uiState.isBiometricSupported || uiState.isBiometricsConfigured)
                         val bioEnabled = showBiometricOption && !uiState.isDecoyPolicyConfigured
                         if (showBiometricOption) {
                             HorizontalDivider()
@@ -273,7 +303,6 @@ fun SecuritySettingsScreen(
             }
 
             // Vault / Master Password Section
-            val isRealVaultSession = uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT
             item {
                 Text(
                     if (isRealVaultSession) "Master Password" else "Vault Password",
@@ -319,7 +348,7 @@ fun SecuritySettingsScreen(
                     Text("Secondary / Decoy Vault", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "Optional personal privacy feature providing a separate, isolated secondary vault accessed with a different master password.",
+                        "Optional personal privacy feature providing a separate, isolated secondary vault accessed with a different vault password.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -346,7 +375,13 @@ fun SecuritySettingsScreen(
                             } else {
                                 Text("Decoy Vault is currently disabled.")
                                 Button(
-                                    onClick = { showDecoyDialog = true },
+                                    onClick = {
+                                        primaryPwdForDecoy = ""
+                                        decoyPwd = ""
+                                        confirmDecoyPwd = ""
+                                        decoyError = null
+                                        showDecoyDialog = true
+                                    },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text("Configure Decoy Vault")
@@ -359,7 +394,7 @@ fun SecuritySettingsScreen(
         }
     }
 
-    if (showDecoyDialog) {
+    if (isRealVaultSession && !uiState.isDecoyPolicyConfigured && showDecoyDialog) {
         val resetDecoyFields = {
             primaryPwdForDecoy = ""
             decoyPwd = ""
@@ -377,7 +412,7 @@ fun SecuritySettingsScreen(
                     Text("Enter your current primary vault password, then choose a separate password for the decoy vault.", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = primaryPwdForDecoy,
-                        onValueChange = { primaryPwdForDecoy = it },
+                        onValueChange = { primaryPwdForDecoy = it; decoyError = null },
                         label = { Text("Primary Vault Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -385,7 +420,7 @@ fun SecuritySettingsScreen(
                     )
                     OutlinedTextField(
                         value = decoyPwd,
-                        onValueChange = { decoyPwd = it },
+                        onValueChange = { decoyPwd = it; decoyError = null },
                         label = { Text("Decoy Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -393,7 +428,7 @@ fun SecuritySettingsScreen(
                     )
                     OutlinedTextField(
                         value = confirmDecoyPwd,
-                        onValueChange = { confirmDecoyPwd = it },
+                        onValueChange = { confirmDecoyPwd = it; decoyError = null },
                         label = { Text("Confirm Decoy Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -405,7 +440,7 @@ fun SecuritySettingsScreen(
                 }
             },
             confirmButton = {
-                    Button(
+                Button(
                     onClick = {
                         if (primaryPwdForDecoy.isEmpty()) {
                             decoyError = "Enter your current primary vault password."
@@ -413,14 +448,15 @@ fun SecuritySettingsScreen(
                             val decoyValidation = PasswordPolicy.validateNewPassword(decoyPwd, confirmDecoyPwd, "Decoy password")
                             if (!decoyValidation.isValid) {
                                 decoyError = decoyValidation.errorMessage
-                            } else if (primaryPwdForDecoy == decoyPwd) {
-                                decoyError = "Decoy password must differ from primary password"
+                            } else if (
+                                primaryPwdForDecoy == decoyPwd ||
+                                Normalizer.normalize(primaryPwdForDecoy, Normalizer.Form.NFC) ==
+                                Normalizer.normalize(decoyPwd, Normalizer.Form.NFC)
+                            ) {
+                                decoyError = "Decoy password must differ from your primary vault password."
                             } else {
                                 onProvisionDecoy(primaryPwdForDecoy.toCharArray(), decoyPwd.toCharArray())
-                                primaryPwdForDecoy = ""
-                                decoyPwd = ""
-                                confirmDecoyPwd = ""
-                                decoyError = null
+                                resetDecoyFields()
                                 showDecoyDialog = false
                             }
                         }
@@ -431,10 +467,7 @@ fun SecuritySettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    primaryPwdForDecoy = ""
-                    decoyPwd = ""
-                    confirmDecoyPwd = ""
-                    decoyError = null
+                    resetDecoyFields()
                     showDecoyDialog = false
                 }) {
                     Text("Cancel")
@@ -443,21 +476,24 @@ fun SecuritySettingsScreen(
         )
     }
 
-    if (showDisableDecoyDialog) {
+    if (isRealVaultSession && uiState.isDecoyPolicyConfigured && showDisableDecoyDialog) {
+        val resetDisableDecoyFields = {
+            primaryPwdForDisableDecoy = ""
+            disableDecoyError = null
+        }
         AlertDialog(
             onDismissRequest = {
-                primaryPwdForDisableDecoy = ""
-                disableDecoyError = null
+                resetDisableDecoyFields()
                 showDisableDecoyDialog = false
             },
             title = { Text("Disable Decoy Vault") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Enter your primary vault password to confirm disabling the decoy vault:")
+                    Text("Enter your current primary vault password to confirm disabling the decoy vault:")
                     OutlinedTextField(
                         value = primaryPwdForDisableDecoy,
-                        onValueChange = { primaryPwdForDisableDecoy = it },
-                        label = { Text("Primary Password") },
+                        onValueChange = { primaryPwdForDisableDecoy = it; disableDecoyError = null },
+                        label = { Text("Primary Vault Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -471,11 +507,10 @@ fun SecuritySettingsScreen(
                 Button(
                     onClick = {
                         if (primaryPwdForDisableDecoy.isEmpty()) {
-                            disableDecoyError = "Password cannot be empty"
+                            disableDecoyError = "Enter your current primary vault password."
                         } else {
                             onDisableDecoy(primaryPwdForDisableDecoy.toCharArray())
-                            primaryPwdForDisableDecoy = ""
-                            disableDecoyError = null
+                            resetDisableDecoyFields()
                             showDisableDecoyDialog = false
                         }
                     },
@@ -486,8 +521,7 @@ fun SecuritySettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    primaryPwdForDisableDecoy = ""
-                    disableDecoyError = null
+                    resetDisableDecoyFields()
                     showDisableDecoyDialog = false
                 }) {
                     Text("Cancel")
@@ -497,7 +531,6 @@ fun SecuritySettingsScreen(
     }
 
     if (showChangePasswordDialog) {
-        val isRealDialog = uiState.activeSlotId == com.tpeditz.privatevault.v2.security.VaultSessionManager.REAL_SLOT
         var changePwdInFlight by remember { mutableStateOf(false) }
         val resetChangePwdFields = {
             currentMasterPwd = ""
@@ -513,13 +546,14 @@ fun SecuritySettingsScreen(
                     showChangePasswordDialog = false
                 }
             },
-            title = { Text(if (isRealDialog) "Change Master Password" else "Change Vault Password") },
+            title = { Text(if (isRealVaultSession) "Change Master Password" else "Change Vault Password") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = currentMasterPwd,
                         onValueChange = { currentMasterPwd = it; changePwdError = null },
-                        label = { Text(if (isRealDialog) "Current Master Password" else "Current Vault Password") },
+                        enabled = !changePwdInFlight,
+                        label = { Text(if (isRealVaultSession) "Current Master Password" else "Current Vault Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -527,7 +561,8 @@ fun SecuritySettingsScreen(
                     OutlinedTextField(
                         value = newMasterPwd,
                         onValueChange = { newMasterPwd = it; changePwdError = null },
-                        label = { Text(if (isRealDialog) "New Master Password" else "New Vault Password") },
+                        enabled = !changePwdInFlight,
+                        label = { Text(if (isRealVaultSession) "New Master Password" else "New Vault Password") },
                         supportingText = {
                             if (newMasterPwd.isNotBlank()) {
                                 val report = OfflinePasswordStrengthEstimator.evaluate(newMasterPwd)
@@ -543,7 +578,8 @@ fun SecuritySettingsScreen(
                     OutlinedTextField(
                         value = confirmNewMasterPwd,
                         onValueChange = { confirmNewMasterPwd = it; changePwdError = null },
-                        label = { Text("Confirm New Master Password") },
+                        enabled = !changePwdInFlight,
+                        label = { Text(if (isRealVaultSession) "Confirm New Master Password" else "Confirm New Vault Password") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth()
@@ -554,13 +590,14 @@ fun SecuritySettingsScreen(
                 }
             },
             confirmButton = {
-                    Button(
+                Button(
                     enabled = !changePwdInFlight,
                     onClick = {
                         if (currentMasterPwd.isEmpty()) {
                             changePwdError = "Enter your current password."
                         } else {
-                            val validation = PasswordPolicy.validateNewPassword(newMasterPwd, confirmNewMasterPwd, "New master password")
+                            val passwordFieldLabel = if (isRealVaultSession) "Master password" else "Vault password"
+                            val validation = PasswordPolicy.validateNewPassword(newMasterPwd, confirmNewMasterPwd, passwordFieldLabel)
                             if (!validation.isValid) {
                                 changePwdError = validation.errorMessage
                             } else if (currentMasterPwd == newMasterPwd) {

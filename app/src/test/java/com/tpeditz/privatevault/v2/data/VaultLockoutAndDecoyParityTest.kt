@@ -4,6 +4,7 @@ import com.tpeditz.privatevault.v2.security.CryptoEngine
 import com.tpeditz.privatevault.v2.security.VaultSessionManager
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -201,6 +202,27 @@ class VaultLockoutAndDecoyParityTest {
         // Verify distinct slots produce identical generic interruption behavior if invalidated mid-flight.
         val wrong = repository.unlockVault("completely-wrong-password".toCharArray())
         assertEquals(AuthResult.IncorrectPassword, wrong)
+    }
+
+    @Test
+    fun unlockRequestedBeforeBackgroundingCannotStartAfterResume() = runBlocking {
+        val manager = VaultSessionManager()
+        val repository = VaultRepository(
+            InMemoryVaultDao(), manager, tempFolder.newFolder("auth_files"), tempFolder.newFolder("auth_cache")
+        )
+        val password = "PrimaryRealVault#2026"
+        val params = CryptoEngine.KdfParams(memoryKb = 4096, iterations = 1, parallelism = 1)
+        assertTrue(repository.createInitialVault(password.toCharArray(), params) is AuthResult.Success)
+        manager.lockNow()
+        val oldGeneration = manager.currentAuthRequestGeneration()
+        manager.onAppBackgrounded()
+        manager.onAppForegrounded(0)
+
+        val interrupted = AuthResult.Error("Unlock interrupted by lock event.")
+        assertEquals(interrupted, repository.unlockVault(password.toCharArray(), oldGeneration))
+        assertEquals(interrupted, repository.unlockWithBiometric(Cipher.getInstance("AES/GCM/NoPadding"), oldGeneration))
+        assertFalse(manager.isUnlocked())
+        assertTrue(repository.unlockVault(password.toCharArray()) is AuthResult.Success)
     }
 
     @Test

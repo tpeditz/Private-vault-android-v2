@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -102,8 +103,10 @@ class VaultViewModel(
     private val bulkOpSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var activeBulkOpId: Long = 0L
     private var loadItemsJob: Job? = null
-    @Volatile private var cachedAutoLockTimeoutSeconds: Int = 0
+    @Volatile private var cachedAutoLockTimeoutSeconds: Int = 60
     @Volatile private var cachedLockOnScreenOff = true
+    @Volatile private var isAppInForeground = false
+    private var backgroundAutoLockJob: Job? = null
     private var activeRestoreJob: Job? = null
     private val backupOpSeq = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var activeBackupOpId: Long = 0L
@@ -128,6 +131,8 @@ class VaultViewModel(
     private val _sessionDismissedRepeatAnnouncementIds = MutableStateFlow<Set<String>>(emptySet())
     private var lastDismissedOnceAnnouncementIds: Set<String> = emptySet()
     private val feedbackSubmitInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val feedbackResultSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val shareDraftSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private var submitFeedbackJob: Job? = null
 
     // Bounded volatile cache for decrypted media thumbnails (12 MiB max), strictly cleared and wiped on eviction, lock, or session change.
@@ -155,20 +160,42 @@ class VaultViewModel(
             sessionManager.sessionState.collect { session ->
                 when (session) {
                     is VaultSessionManager.SessionState.Unlocked -> {
+                        val isSwitchingFromPriorSession =
+                            lastActiveSessionId != null && lastActiveSessionId != session.sessionId
+                        val isSameRealPolicyRefresh =
+                            isSwitchingFromPriorSession &&
+                            session.slotId == VaultSessionManager.REAL_SLOT &&
+                            session.refreshedFromSessionId == lastActiveSessionId
                         if (lastActiveSessionId != session.sessionId) {
                             activeBulkJob?.cancel()
                             clearVolatileThumbnailCache()
                             loadItemsJob?.cancel()
-                            _uiState.update { it.copy(notes = emptyList(), credentials = emptyList(), media = emptyList(),
-                                documents = emptyList(), secureLinks = emptyList(), folders = emptyList(), albums = emptyList(),
-                                authenticators = emptyList(), pendingSharedText = null, connectedGoogleEmail = "",
-                                autoCloudBackupEnabled = false, autoCloudBackupKeyConfigured = false,
-                                isCloudRecoveryPasswordLegacyShort = false, lastCloudBackupEpochMs = 0L,
-                                lastCloudBackupStatusMessage = null, privacyMetrics = PrivacyHealthMetrics(),
-                                selectionScope = SelectionScope.NONE, selectedIds = emptySet(), selectionSessionId = null,
-                                bulkProgress = null) }
+                            _uiState.update { state ->
+                                state.copy(
+                                    notes = emptyList(),
+                                    credentials = emptyList(),
+                                    media = emptyList(),
+                                    documents = emptyList(),
+                                    secureLinks = emptyList(),
+                                    folders = emptyList(),
+                                    albums = emptyList(),
+                                    authenticators = emptyList(),
+                                    pendingShareDraft = if (isSwitchingFromPriorSession && !isSameRealPolicyRefresh) null else state.pendingShareDraft,
+                                    connectedGoogleEmail = "",
+                                    autoCloudBackupEnabled = false,
+                                    autoCloudBackupKeyConfigured = false,
+                                    isCloudRecoveryPasswordLegacyShort = false,
+                                    lastCloudBackupEpochMs = 0L,
+                                    lastCloudBackupStatusMessage = null,
+                                    privacyMetrics = PrivacyHealthMetrics(),
+                                    selectionScope = SelectionScope.NONE,
+                                    selectedIds = emptySet(),
+                                    selectionSessionId = null,
+                                    bulkProgress = null
+                                )
+                            }
                         }
-                        if (lastActiveSessionId != null && lastActiveSessionId != session.sessionId) {
+                        if (isSwitchingFromPriorSession) {
                             checklistSaveCoordinator.clearSessionState()
                             pendingAutoPrepareJob?.cancel()
                             cancelBackup()
@@ -192,7 +219,10 @@ class VaultViewModel(
                         refreshOtaOnForeground()
                     }
                     is VaultSessionManager.SessionState.Locked -> {
+                        val wasUnlocked = lastActiveSessionId != null
                         lastActiveSessionId = null
+                        backgroundAutoLockJob?.cancel()
+                        backgroundAutoLockJob = null
                         _sessionDismissedRepeatAnnouncementIds.value = emptySet()
                         checklistSaveCoordinator.clearSessionState()
                         pendingAutoPrepareJob?.cancel()
@@ -205,8 +235,8 @@ class VaultViewModel(
                         totpTickerJob?.cancel()
                         totpTickerJob = null
                         clipboardManager.onLock()
-                        _uiState.update {
-                            it.copy(
+                        _uiState.update { state ->
+                            state.copy(
                                 isUnlocked = false,
                                 activeSlotId = null,
                                 isDecoyPolicyConfigured = false,
@@ -220,7 +250,8 @@ class VaultViewModel(
                                 albums = emptyList(),
                                 authenticators = emptyList(),
                                 searchQuery = "",
-                                pendingSharedText = null,
+                                pendingShareDraft = if (wasUnlocked) null else state.pendingShareDraft,
+                                feedbackSubmissionResult = if (wasUnlocked) null else state.feedbackSubmissionResult,
                                 connectedGoogleEmail = "",
                                 autoCloudBackupEnabled = false,
                                 autoCloudBackupKeyConfigured = false,
@@ -698,12 +729,36 @@ class VaultViewModel(
     }
 
     fun onAppBackgrounded() {
+        isAppInForeground = false
         otaForeground = false
+        backgroundAutoLockJob?.cancel()
+        backgroundAutoLockJob = null
         sessionManager.onAppBackgrounded()
+        val timeoutSec = cachedAutoLockTimeoutSeconds
+        val initialRemainingMs = sessionManager.remainingBackgroundLockDelayMs(timeoutSec) ?: return
+        if (initialRemainingMs == 0L) {
+            sessionManager.lockIfBackgroundTimeoutElapsed(timeoutSec)
+            return
+        }
+        backgroundAutoLockJob = viewModelScope.launch {
+            while (isActive && !isAppInForeground) {
+                val remainingMs = sessionManager.remainingBackgroundLockDelayMs(cachedAutoLockTimeoutSeconds) ?: break
+                if (remainingMs == 0L) {
+                    if (!isAppInForeground) {
+                        sessionManager.lockIfBackgroundTimeoutElapsed(cachedAutoLockTimeoutSeconds)
+                    }
+                    break
+                }
+                delay(remainingMs)
+            }
+        }
     }
 
     fun onAppForegrounded() {
+        isAppInForeground = true
         otaForeground = true
+        backgroundAutoLockJob?.cancel()
+        backgroundAutoLockJob = null
         sessionManager.onAppForegrounded(cachedAutoLockTimeoutSeconds)
         clipboardManager.onAppForegrounded()
     }
@@ -788,11 +843,14 @@ class VaultViewModel(
         }
     }
 
+    fun captureUnlockRequestGeneration(): Long = sessionManager.currentAuthRequestGeneration()
+
     fun unlockWithPassword(passwordChars: CharArray, onResult: (Boolean, String?) -> Unit) {
+        val authGeneration = captureUnlockRequestGeneration()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             try {
-                val res = repository.unlockVault(passwordChars)
+                val res = repository.unlockVault(passwordChars, authGeneration)
                 _uiState.update { it.copy(isLoading = false) }
                 when (res) {
                     is AuthResult.Success -> {
@@ -897,10 +955,10 @@ class VaultViewModel(
         }
     }
 
-    fun unlockWithBiometric(cipher: Cipher, onResult: (Boolean, String?) -> Unit) {
+    fun unlockWithBiometric(cipher: Cipher, authGeneration: Long, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val res = repository.unlockWithBiometric(cipher)
+            val res = repository.unlockWithBiometric(cipher, authGeneration)
             _uiState.update { it.copy(isLoading = false) }
             when (res) {
                 is com.tpeditz.privatevault.v2.data.AuthResult.Success -> {
@@ -921,6 +979,8 @@ class VaultViewModel(
     }
 
     fun lockVault() {
+        backgroundAutoLockJob?.cancel()
+        backgroundAutoLockJob = null
         sessionManager.lockNow()
     }
 
@@ -1285,12 +1345,65 @@ class VaultViewModel(
     fun setPendingSharedText(rawText: String?) {
         val sanitized = rawText?.trim()?.take(100_000).orEmpty()
         if (sanitized.isNotBlank()) {
-            _uiState.update { it.copy(pendingSharedText = sanitized) }
+            val looksLikeUrl = sanitized.startsWith("https://", ignoreCase = true) ||
+                sanitized.startsWith("http://", ignoreCase = true)
+            val initialTitle = if (looksLikeUrl) {
+                runCatching { Uri.parse(sanitized).host }.getOrNull().orEmpty().ifBlank { "Shared Link" }
+            } else {
+                sanitized.lineSequence().firstOrNull { it.isNotBlank() }?.take(50) ?: "Shared Note"
+            }
+            val draft = PendingShareDraft(
+                id = shareDraftSeq.incrementAndGet(),
+                saveAsLink = looksLikeUrl,
+                title = initialTitle,
+                content = sanitized
+            )
+            _uiState.update { it.copy(pendingShareDraft = draft) }
         }
     }
 
-    fun clearPendingSharedText() {
-        _uiState.update { it.copy(pendingSharedText = null) }
+    fun updatePendingShareDraft(
+        draftId: Long,
+        saveAsLink: Boolean? = null,
+        title: String? = null,
+        content: String? = null
+    ) {
+        _uiState.update { state ->
+            val current = state.pendingShareDraft?.takeIf { it.id == draftId } ?: return@update state
+            if (current.isSaving) return@update state
+            state.copy(
+                pendingShareDraft = current.copy(
+                    saveAsLink = saveAsLink ?: current.saveAsLink,
+                    title = title ?: current.title,
+                    content = content ?: current.content,
+                    errorMessage = null
+                )
+            )
+        }
+    }
+
+    fun savePendingShareDraft(draftId: Long) {
+        val previous = _uiState.getAndUpdate { state ->
+            val current = state.pendingShareDraft?.takeIf { it.id == draftId && !it.isSaving }
+                ?: return@getAndUpdate state
+            state.copy(pendingShareDraft = current.copy(isSaving = true, errorMessage = null))
+        }
+        val draft = previous.pendingShareDraft?.takeIf { it.id == draftId && !it.isSaving } ?: return
+        val onComplete: (Boolean, String?) -> Unit = { ok, err ->
+            _uiState.update { it.finishPendingShareSave(draftId, ok, err) }
+        }
+        if (draft.saveAsLink) {
+            saveSharedTextAsLink(draft.title, draft.content, onComplete)
+        } else {
+            saveSharedTextAsNote(draft.title, draft.content, onComplete)
+        }
+    }
+
+    fun dismissPendingShareDraft(draftId: Long) {
+        _uiState.update { state ->
+            val draft = state.pendingShareDraft
+            if (draft?.id == draftId && !draft.isSaving) state.copy(pendingShareDraft = null) else state
+        }
     }
 
     private fun launchSessionPinnedSharedSave(
@@ -1315,12 +1428,7 @@ class VaultViewModel(
                     return@launch
                 }
                 loadActiveVaultItems()
-                _uiState.update {
-                    it.copy(
-                        pendingSharedText = null,
-                        activeSnackbarMessage = successSnackbar
-                    )
-                }
+                _uiState.update { it.copy(activeSnackbarMessage = successSnackbar) }
                 onComplete(true, null)
             } catch (e: CancellationException) {
                 if (sessionManager.getCurrentSessionId() != expectedSessionId) {
@@ -1335,10 +1443,10 @@ class VaultViewModel(
         }
     }
 
-    fun saveSharedTextAsNote(
+    private fun saveSharedTextAsNote(
         title: String,
         body: String,
-        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+        onComplete: (Boolean, String?) -> Unit
     ) {
         launchSessionPinnedSharedSave(
             successSnackbar = "Saved shared text as note",
@@ -1363,10 +1471,10 @@ class VaultViewModel(
         }
     }
 
-    fun saveSharedTextAsLink(
+    private fun saveSharedTextAsLink(
         title: String,
         url: String,
-        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+        onComplete: (Boolean, String?) -> Unit
     ) {
         launchSessionPinnedSharedSave(
             successSnackbar = "Saved shared link to vault",
@@ -1768,6 +1876,7 @@ class VaultViewModel(
             runCatching {
                 preferencesRepository.setLockOnScreenOff(enabled)
             }.onSuccess {
+                cachedLockOnScreenOff = enabled
                 _uiState.update { it.copy(lockOnScreenOff = enabled) }
             }.onFailure {
                 _uiState.update { it.copy(activeSnackbarMessage = "Could not save screen-off lock preference.") }
@@ -1780,6 +1889,7 @@ class VaultViewModel(
             runCatching {
                 preferencesRepository.setAutoLockTimeoutSeconds(seconds)
             }.onSuccess {
+                cachedAutoLockTimeoutSeconds = seconds
                 _uiState.update {
                     it.copy(
                         autoLockTimeoutSeconds = seconds,
@@ -1878,14 +1988,24 @@ class VaultViewModel(
                     decoyPasswordChars = decoyPasswordChars,
                     expectedSessionId = expectedSessionId
                 )
-                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
+                if (ok) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        preferencesRepository.clearBiometricPreferences()
+                    }
+                }
+                val sessionValid = if (ok) {
+                    sessionManager.isSameOrRefreshedRealSession(expectedSessionId, expectedDecoyPolicy = true)
+                } else {
+                    sessionManager.getCurrentSessionId() == expectedSessionId
+                }
+                if (!sessionValid) {
                     withContext(Dispatchers.Main) { onComplete?.invoke(false, "Vault session changed. Please try again.") }
                     return@launch
                 }
                 if (ok) {
-                    preferencesRepository.clearBiometricPreferences()
                     _uiState.update {
                         it.copy(
+                            isDecoyPolicyConfigured = true,
                             isBiometricsConfigured = false,
                             privacyMetrics = it.privacyMetrics.copy(isBiometricEnabled = false)
                         )
@@ -1905,10 +2025,16 @@ class VaultViewModel(
     }
 
     fun disableDecoy(primaryPasswordChars: CharArray, onComplete: ((Boolean) -> Unit)? = null) {
+        disableDecoyWithResult(primaryPasswordChars) { ok, _ ->
+            onComplete?.invoke(ok)
+        }
+    }
+
+    fun disableDecoyWithResult(primaryPasswordChars: CharArray, onComplete: ((Boolean, String?) -> Unit)? = null) {
         val expectedSessionId = realSessionId()
         if (expectedSessionId == null) {
             Arrays.fill(primaryPasswordChars, '\u0000')
-            onComplete?.invoke(false)
+            onComplete?.invoke(false, "Unlock the main vault to manage security settings.")
             return
         }
         viewModelScope.launch {
@@ -1917,16 +2043,32 @@ class VaultViewModel(
                     primaryPasswordChars = primaryPasswordChars,
                     expectedSessionId = expectedSessionId
                 )
-                if (sessionManager.getCurrentSessionId() != expectedSessionId) {
-                    withContext(Dispatchers.Main) { onComplete?.invoke(false) }
+                val sessionValid = if (ok) {
+                    sessionManager.isSameOrRefreshedRealSession(expectedSessionId, expectedDecoyPolicy = false)
+                } else {
+                    sessionManager.getCurrentSessionId() == expectedSessionId
+                }
+                if (!sessionValid) {
+                    withContext(Dispatchers.Main) { onComplete?.invoke(false, "Vault session changed. Please try again.") }
                     return@launch
                 }
+                if (ok) {
+                    _uiState.update {
+                        it.copy(
+                            isDecoyPolicyConfigured = false,
+                            isBiometricsConfigured = false,
+                            privacyMetrics = it.privacyMetrics.copy(isBiometricEnabled = false)
+                        )
+                    }
+                }
                 loadActiveVaultItems()
-                withContext(Dispatchers.Main) { onComplete?.invoke(ok) }
+                withContext(Dispatchers.Main) {
+                    onComplete?.invoke(ok, if (ok) null else "Failed to disable decoy: incorrect primary password")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { onComplete?.invoke(false) }
+                withContext(Dispatchers.Main) { onComplete?.invoke(false, VaultErrorMapper.mapVaultActionError(e)) }
             } finally {
                 Arrays.fill(primaryPasswordChars, '\u0000')
             }
@@ -3190,7 +3332,7 @@ class VaultViewModel(
         onComplete: (Boolean, String?) -> Unit
     ) {
         val expectedSessionId = sessionManager.getCurrentSessionId()
-        val isRealSlot = realSessionId() != null
+        val isRealSlot = expectedSessionId != null && realSessionId() == expectedSessionId
         if (expectedSessionId == null) {
             Arrays.fill(currentPasswordChars, '\u0000')
             Arrays.fill(newPasswordChars, '\u0000')
@@ -3211,12 +3353,14 @@ class VaultViewModel(
                     newPasswordChars = newPasswordChars,
                     expectedSessionId = expectedSessionId
                 )
+                if (success && isRealSlot) {
+                    withContext(kotlinx.coroutines.NonCancellable) {
+                        preferencesRepository.clearBiometricPreferences()
+                    }
+                }
                 if (sessionManager.getCurrentSessionId() != expectedSessionId) {
                     withContext(Dispatchers.Main) { onComplete(false, "Vault session changed. Please try again.") }
                     return@launch
-                }
-                if (success && isRealSlot) {
-                    preferencesRepository.clearBiometricPreferences()
                 }
                 withContext(Dispatchers.Main) {
                     if (success) {
@@ -3304,6 +3448,10 @@ class VaultViewModel(
         }
     }
 
+    fun clearFeedbackSubmissionResult() {
+        _uiState.update { it.copy(feedbackSubmissionResult = null) }
+    }
+
     fun submitFeedback(
         category: String,
         message: String,
@@ -3311,37 +3459,88 @@ class VaultViewModel(
         consentChecked: Boolean,
         onComplete: (Boolean, String) -> Unit
     ) {
-        if (!feedbackSubmitInFlight.compareAndSet(false, true)) return
+        if (!feedbackSubmitInFlight.compareAndSet(false, true)) {
+            onComplete(false, "Feedback is already being sent. Please wait.")
+            return
+        }
         val state = _uiState.value.feedbackState
         if (!state.isSubmissionAllowed) {
             feedbackSubmitInFlight.set(false)
+            _uiState.update { it.copy(isSubmittingFeedback = false) }
             onComplete(
                 false,
                 state.disabledReason ?: "Feedback is currently unavailable."
             )
             return
         }
-        submitFeedbackJob = viewModelScope.launch {
+        _uiState.update {
+            it.copy(
+                isSubmittingFeedback = true,
+                feedbackSubmissionResult = null
+            )
+        }
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun settleAttempt(ok: Boolean, resultMessage: String) {
+            if (settled.compareAndSet(false, true)) {
+                feedbackSubmitInFlight.set(false)
+                _uiState.update {
+                    it.copy(
+                        isSubmittingFeedback = false,
+                        feedbackSubmissionResult = if (sessionManager.isUnlocked()) {
+                            FeedbackSubmissionResult(
+                                id = feedbackResultSeq.incrementAndGet(),
+                                isSuccess = ok,
+                                message = resultMessage
+                            )
+                        } else {
+                            null
+                        }
+                    )
+                }
+                onComplete(ok, resultMessage)
+            }
+        }
+        val job = viewModelScope.launch {
             try {
                 when (val res = feedbackClient.submitFeedback(category, message, contact, consentChecked)) {
                     is SupabaseFeedbackClient.SubmitResult.Accepted -> {
-                        onComplete(true, "Feedback sent. Thank you.")
+                        settleAttempt(true, "Feedback sent. Thank you.")
                     }
 
                     is SupabaseFeedbackClient.SubmitResult.Rejected -> {
-                        onComplete(false, res.message)
+                        settleAttempt(false, res.message)
                     }
 
                     is SupabaseFeedbackClient.SubmitResult.NetworkError -> {
-                        onComplete(false, res.message)
+                        settleAttempt(false, res.message)
                     }
                 }
             } catch (e: CancellationException) {
+                settleAttempt(false, "Feedback submission was cancelled.")
                 throw e
             } catch (e: Exception) {
-                onComplete(false, VaultErrorMapper.mapVaultActionError(e))
+                settleAttempt(false, VaultErrorMapper.mapVaultActionError(e))
             } finally {
-                feedbackSubmitInFlight.set(false)
+                settleAttempt(false, "Unable to send feedback right now. Please try again.")
+            }
+        }
+        submitFeedbackJob = job
+        if (job.isCancelled) {
+            settleAttempt(false, "Feedback submission was cancelled.")
+        }
+        job.invokeOnCompletion { cause ->
+            if (!settled.get()) {
+                val fallbackMsg = if (cause is CancellationException) {
+                    "Feedback submission was cancelled."
+                } else {
+                    "Unable to send feedback right now. Please try again."
+                }
+                val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+                if (mainLooper != null && mainLooper.thread !== Thread.currentThread()) {
+                    android.os.Handler(mainLooper).post { settleAttempt(false, fallbackMsg) }
+                } else {
+                    settleAttempt(false, fallbackMsg)
+                }
             }
         }
     }
@@ -3479,6 +3678,7 @@ class VaultViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        backgroundAutoLockJob?.cancel()
         clearVolatileThumbnailCache()
         cancelBackup()
         cancelRestore()

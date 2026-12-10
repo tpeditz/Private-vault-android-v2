@@ -203,29 +203,151 @@ object StreamingMediaCryptoEngine {
         fileMediaKey: ByteArray,
         isCancelled: () -> Boolean = { false }
     ): EncryptedMediaVerifyReport {
+        val md = MessageDigest.getInstance("SHA-256")
+        val header = processEncryptedMediaFileEveryChunk(
+            encryptedFile = encryptedFile,
+            mediaId = mediaId,
+            vaultSlot = vaultSlot,
+            fileMediaKey = fileMediaKey,
+            isCancelled = isCancelled,
+            cancelMessage = "Encrypted asset verification cancelled.",
+            onHeader = { headerBytes, _ ->
+                md.update(headerBytes)
+            },
+            onVerifiedChunk = { _, _, _, _, frameHeaderBytes, cipherBytes, _ ->
+                md.update(frameHeaderBytes)
+                md.update(cipherBytes)
+            }
+        )
+        val shaHex = md.digest().joinToString("") { "%02x".format(it) }
+        return EncryptedMediaVerifyReport(
+            header = header,
+            encryptedFileBytes = encryptedFile.length(),
+            ciphertextSha256Hex = shaHex
+        )
+    }
+
+    /**
+     * Streams a verified `PVM1` encrypted media/document file authenticated under [sourceVaultSlot]
+     * chunk-by-chunk (256 KiB plaintext at a time), re-encrypting each chunk with a fresh CSPRNG
+     * nonce bound to [destVaultSlot] into [targetFile] and wiping every plaintext chunk buffer.
+     */
+    @Throws(IOException::class, AEADBadTagException::class, IllegalArgumentException::class)
+    fun rebindEncryptedMediaFileSlot(
+        sourceFile: File,
+        targetFile: File,
+        mediaId: String,
+        sourceVaultSlot: Int,
+        destVaultSlot: Int,
+        fileMediaKey: ByteArray,
+        isCancelled: () -> Boolean = { false }
+    ): EncryptedMediaVerifyReport {
+        require(fileMediaKey.size == CryptoEngine.DEK_BYTES) { "Media key must be 32 bytes." }
+        require(sourceFile.canonicalPath != targetFile.canonicalPath) {
+            "Source and target encrypted media files must be distinct."
+        }
+        targetFile.parentFile?.mkdirs()
+
+        val md = MessageDigest.getInstance("SHA-256")
+        val outFrameHeader = ByteArray(4 + CryptoEngine.NONCE_BYTES)
+        try {
+            val header = FileOutputStream(targetFile).use { fos ->
+                val parsedHeader = processEncryptedMediaFileEveryChunk(
+                    encryptedFile = sourceFile,
+                    mediaId = mediaId,
+                    vaultSlot = sourceVaultSlot,
+                    fileMediaKey = fileMediaKey,
+                    isCancelled = isCancelled,
+                    cancelMessage = "Encrypted asset re-binding cancelled.",
+                    onHeader = { headerBytes, _ ->
+                        fos.write(headerBytes)
+                        md.update(headerBytes)
+                    },
+                    onVerifiedChunk = { chunkIndex, header, isLast, chunkPlainLen, _, _, plainBytes ->
+                        val newNonce = CryptoEngine.generateNonce()
+                        val destAad = buildChunkAad(
+                            mediaId = mediaId,
+                            vaultSlot = destVaultSlot,
+                            formatVersion = header.formatVersion,
+                            chunkIndex = chunkIndex,
+                            totalChunks = header.totalChunks,
+                            isLastChunk = isLast,
+                            chunkPlainLength = chunkPlainLen,
+                            totalPlaintextBytes = header.totalPlaintextBytes
+                        )
+                        val reencryptedCipher = CryptoEngine.encryptAesGcm(
+                            keyBytes = fileMediaKey,
+                            nonce = newNonce,
+                            plaintext = plainBytes,
+                            aad = destAad
+                        )
+                        ByteBuffer.wrap(outFrameHeader).apply {
+                            clear()
+                            putInt(chunkPlainLen)
+                            put(newNonce)
+                        }
+                        fos.write(outFrameHeader)
+                        fos.write(reencryptedCipher)
+                        md.update(outFrameHeader)
+                        md.update(reencryptedCipher)
+                    }
+                )
+                if (isCancelled()) throw CancellationException("Encrypted asset re-binding cancelled.")
+                fos.flush()
+                fos.fd.sync()
+                parsedHeader
+            }
+            val shaHex = md.digest().joinToString("") { "%02x".format(it) }
+            return EncryptedMediaVerifyReport(
+                header = header,
+                encryptedFileBytes = targetFile.length(),
+                ciphertextSha256Hex = shaHex
+            )
+        } catch (t: Throwable) {
+            targetFile.delete()
+            throw t
+        }
+    }
+
+    private fun processEncryptedMediaFileEveryChunk(
+        encryptedFile: File,
+        mediaId: String,
+        vaultSlot: Int,
+        fileMediaKey: ByteArray,
+        isCancelled: () -> Boolean,
+        cancelMessage: String,
+        onHeader: (headerBytes: ByteArray, header: ParsedMediaHeader) -> Unit,
+        onVerifiedChunk: (
+            chunkIndex: Int,
+            header: ParsedMediaHeader,
+            isLast: Boolean,
+            chunkPlainLen: Int,
+            frameHeaderBytes: ByteArray,
+            cipherBytes: ByteArray,
+            plainBytes: ByteArray
+        ) -> Unit
+    ): ParsedMediaHeader {
         require(encryptedFile.exists() && encryptedFile.isFile) { "Encrypted file does not exist." }
         val fileLength = encryptedFile.length()
         require(fileLength >= HEADER_BYTES + CHUNK_FRAME_OVERHEAD_BYTES + 1) { "Encrypted file is truncated." }
 
-        val md = MessageDigest.getInstance("SHA-256")
         RandomAccessFile(encryptedFile, "r").use { raf ->
             val headerBytes = ByteArray(HEADER_BYTES)
             raf.readFully(headerBytes)
-            md.update(headerBytes)
 
             val header = parseHeaderBytes(headerBytes)
             require(header.formatVersion == FORMAT_VERSION_V1) { "Unsupported media format version: ${header.formatVersion}" }
             require(header.totalChunks >= 1) { "Invalid chunk count: ${header.totalChunks}" }
             require(header.totalPlaintextBytes > 0L) { "Invalid plaintext length: ${header.totalPlaintextBytes}" }
+            onHeader(headerBytes, header)
 
             var plainAccumulator = 0L
             val frameHeaderBuf = ByteArray(4 + CryptoEngine.NONCE_BYTES)
             val nonce = ByteArray(CryptoEngine.NONCE_BYTES)
 
             for (i in 0 until header.totalChunks) {
-                if (isCancelled()) throw CancellationException("Encrypted asset verification cancelled.")
+                if (isCancelled()) throw CancellationException(cancelMessage)
                 raf.readFully(frameHeaderBuf)
-                md.update(frameHeaderBuf)
 
                 val bb = ByteBuffer.wrap(frameHeaderBuf)
                 val chunkPlainLen = bb.int
@@ -247,7 +369,6 @@ object StreamingMediaCryptoEngine {
                 val cipherLen = chunkPlainLen + CryptoEngine.GCM_TAG_BYTES
                 val cipherBuf = ByteArray(cipherLen)
                 raf.readFully(cipherBuf)
-                md.update(cipherBuf)
 
                 val aad = buildChunkAad(
                     mediaId = mediaId,
@@ -266,7 +387,11 @@ object StreamingMediaCryptoEngine {
                     ciphertext = cipherBuf,
                     aad = aad
                 )
-                Arrays.fill(decrypted, 0.toByte())
+                try {
+                    onVerifiedChunk(i, header, isLast, chunkPlainLen, frameHeaderBuf, cipherBuf, decrypted)
+                } finally {
+                    Arrays.fill(decrypted, 0.toByte())
+                }
             }
 
             require(raf.filePointer == fileLength) {
@@ -275,13 +400,7 @@ object StreamingMediaCryptoEngine {
             require(plainAccumulator == header.totalPlaintextBytes) {
                 "Accumulated chunk length ($plainAccumulator) did not match header length (${header.totalPlaintextBytes})."
             }
-
-            val shaHex = md.digest().joinToString("") { "%02x".format(it) }
-            return EncryptedMediaVerifyReport(
-                header = header,
-                encryptedFileBytes = fileLength,
-                ciphertextSha256Hex = shaHex
-            )
+            return header
         }
     }
 
@@ -450,6 +569,19 @@ object StreamingMediaCryptoEngine {
         )
     }
 
+    private fun isPvm1File(file: File): Boolean {
+        val magic = ByteArray(4)
+        file.inputStream().use { ins ->
+            var r = 0
+            while (r < 4) {
+                val n = ins.read(magic, r, 4 - r)
+                if (n < 0) break
+                r += n
+            }
+            return r == 4 && magic.contentEquals(PVM1_MAGIC)
+        }
+    }
+
     /**
      * Authenticates an encrypted thumbnail file (either compact AES-GCM thumbnail payload or
      * chunked `PVM1` stream) against `mediaId`, `vaultSlot`, and `thumbKey`, wiping decrypted
@@ -470,24 +602,15 @@ object StreamingMediaCryptoEngine {
         }
         if (isCancelled()) throw CancellationException("Thumbnail verification cancelled.")
 
-        val magic = ByteArray(4)
-        thumbFile.inputStream().use { ins ->
-            var r = 0
-            while (r < 4) {
-                val n = ins.read(magic, r, 4 - r)
-                if (n < 0) break
-                r += n
-            }
-            if (r == 4 && magic.contentEquals(PVM1_MAGIC)) {
-                val report = verifyEncryptedMediaFileEveryChunk(
-                    encryptedFile = thumbFile,
-                    mediaId = mediaId,
-                    vaultSlot = vaultSlot,
-                    fileMediaKey = thumbKey,
-                    isCancelled = isCancelled
-                )
-                return report.encryptedFileBytes to report.ciphertextSha256Hex
-            }
+        if (isPvm1File(thumbFile)) {
+            val report = verifyEncryptedMediaFileEveryChunk(
+                encryptedFile = thumbFile,
+                mediaId = mediaId,
+                vaultSlot = vaultSlot,
+                fileMediaKey = thumbKey,
+                isCancelled = isCancelled
+            )
+            return report.encryptedFileBytes to report.ciphertextSha256Hex
         }
 
         val raw = thumbFile.readBytes()
@@ -501,6 +624,79 @@ object StreamingMediaCryptoEngine {
         Arrays.fill(plain, 0.toByte())
         val shaHex = MessageDigest.getInstance("SHA-256").digest(raw).joinToString("") { "%02x".format(it) }
         return fileLen to shaHex
+    }
+
+    /**
+     * Authenticates an encrypted thumbnail file (compact `PVT1` or chunked `PVM1`) under
+     * [sourceVaultSlot] and re-encrypts it into [targetThumbFile] bound to [destVaultSlot] with
+     * fresh nonce(s), returning `(encryptedFileBytes, sha256Hex)`.
+     */
+    @Throws(IOException::class, AEADBadTagException::class, IllegalArgumentException::class)
+    fun rebindEncryptedThumbnailFileSlot(
+        sourceThumbFile: File,
+        targetThumbFile: File,
+        mediaId: String,
+        sourceVaultSlot: Int,
+        destVaultSlot: Int,
+        thumbKey: ByteArray,
+        isCancelled: () -> Boolean = { false }
+    ): Pair<Long, String> {
+        require(thumbKey.size == CryptoEngine.DEK_BYTES) { "Thumb key must be 32 bytes." }
+        require(sourceThumbFile.exists() && sourceThumbFile.isFile) { "Thumbnail file does not exist." }
+        require(sourceThumbFile.canonicalPath != targetThumbFile.canonicalPath) {
+            "Source and target encrypted thumbnail files must be distinct."
+        }
+        val fileLen = sourceThumbFile.length()
+        require(fileLen > 0L && fileLen <= 16L * 1024L * 1024L) {
+            "Encrypted thumbnail file size ($fileLen bytes) is invalid."
+        }
+        if (isCancelled()) throw CancellationException("Thumbnail re-binding cancelled.")
+
+        if (isPvm1File(sourceThumbFile)) {
+            val report = rebindEncryptedMediaFileSlot(
+                sourceFile = sourceThumbFile,
+                targetFile = targetThumbFile,
+                mediaId = mediaId,
+                sourceVaultSlot = sourceVaultSlot,
+                destVaultSlot = destVaultSlot,
+                fileMediaKey = thumbKey,
+                isCancelled = isCancelled
+            )
+            return report.encryptedFileBytes to report.ciphertextSha256Hex
+        }
+
+        val raw = sourceThumbFile.readBytes()
+        require(raw.size.toLong() == fileLen) { "Thumbnail file changed while reading." }
+        val plain = decryptThumbnail(
+            encryptedThumbBytes = raw,
+            mediaId = mediaId,
+            vaultSlot = sourceVaultSlot,
+            thumbKey = thumbKey
+        )
+        try {
+            if (isCancelled()) throw CancellationException("Thumbnail re-binding cancelled.")
+            val reencrypted = encryptThumbnail(
+                thumbnailPngBytes = plain,
+                mediaId = mediaId,
+                vaultSlot = destVaultSlot,
+                thumbKey = thumbKey
+            )
+            targetThumbFile.parentFile?.mkdirs()
+            try {
+                FileOutputStream(targetThumbFile).use { fos ->
+                    fos.write(reencrypted)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+            } catch (t: Throwable) {
+                targetThumbFile.delete()
+                throw t
+            }
+            val shaHex = MessageDigest.getInstance("SHA-256").digest(reencrypted).joinToString("") { "%02x".format(it) }
+            return targetThumbFile.length() to shaHex
+        } finally {
+            Arrays.fill(plain, 0.toByte())
+        }
     }
 
     private fun readChunkFullyOrUntilEof(stream: InputStream, buffer: ByteArray): Int {

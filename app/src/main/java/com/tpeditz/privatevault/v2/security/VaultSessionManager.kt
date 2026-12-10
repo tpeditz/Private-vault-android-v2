@@ -43,7 +43,8 @@ class VaultSessionManager(
             val slotId: Int,
             private val internalDekBytes: ByteArray,
             val isDecoyConfiguredInRealVault: Boolean = false,
-            val unlockedAtEpochMs: Long = System.currentTimeMillis()
+            val unlockedAtEpochMs: Long = System.currentTimeMillis(),
+            internal val refreshedFromSessionId: Long? = null
         ) : SessionState {
 
             @Synchronized
@@ -83,7 +84,14 @@ class VaultSessionManager(
     @Volatile
     private var filePickerGrantUntilMonotonicMs: Long = 0L
 
+    @Volatile
+    private var isAppBackgrounded: Boolean = false
+
     fun currentAuthRequestGeneration(): Long = authRequestGenerationCounter.get()
+
+    @Synchronized
+    fun isAuthRequestCurrent(expectedAuthGeneration: Long): Boolean =
+        !isAppBackgrounded && authRequestGenerationCounter.get() == expectedAuthGeneration
 
     @Synchronized
     fun openSession(
@@ -112,7 +120,7 @@ class VaultSessionManager(
         dekBytes: ByteArray,
         isDecoyConfiguredInRealVault: Boolean = false
     ): SessionState.Unlocked? {
-        if (authRequestGenerationCounter.get() != expectedAuthGeneration) {
+        if (!isAuthRequestCurrent(expectedAuthGeneration)) {
             return null
         }
         val current = _sessionState.value
@@ -147,6 +155,8 @@ class VaultSessionManager(
 
     @Synchronized
     fun onAppBackgrounded() {
+        isAppBackgrounded = true
+        authRequestGenerationCounter.incrementAndGet()
         if (_sessionState.value is SessionState.Unlocked) {
             lastBackgroundedAtMonotonicMs = monotonicClockMs()
         }
@@ -154,6 +164,7 @@ class VaultSessionManager(
 
     @Synchronized
     fun onAppForegrounded(timeoutSeconds: Int): Boolean {
+        isAppBackgrounded = false
         val now = monotonicClockMs()
         val bgTime = lastBackgroundedAtMonotonicMs
         lastBackgroundedAtMonotonicMs = null
@@ -182,6 +193,43 @@ class VaultSessionManager(
     @Synchronized
     fun clearFilePickerImmunity() {
         filePickerGrantUntilMonotonicMs = 0L
+    }
+
+    @Synchronized
+    fun isFilePickerImmunityActive(): Boolean {
+        val grant = filePickerGrantUntilMonotonicMs
+        return grant > 0L && monotonicClockMs() <= grant
+    }
+
+    /**
+     * Returns milliseconds remaining before an unlocked, backgrounded session should auto-lock,
+     * honoring both [timeoutSeconds] and any active file-picker immunity grace window.
+     * Returns `null` when the vault is locked, not backgrounded, or [timeoutSeconds] < 0.
+     */
+    @Synchronized
+    fun remainingBackgroundLockDelayMs(timeoutSeconds: Int): Long? {
+        if (!isUnlocked() || timeoutSeconds < 0) return null
+        val bgTime = lastBackgroundedAtMonotonicMs ?: return null
+        val now = monotonicClockMs()
+        val timeoutTargetMs = bgTime + (timeoutSeconds.toLong() * 1000L)
+        val grantUntil = filePickerGrantUntilMonotonicMs
+        if (grantUntil > 0L && now <= grantUntil) {
+            val postImmunityTargetMs = maxOf(timeoutTargetMs, grantUntil + 1L)
+            return (postImmunityTargetMs - now).coerceAtLeast(1L)
+        }
+        return (timeoutTargetMs - now).coerceAtLeast(0L)
+    }
+
+    /**
+     * Locks the vault if it is still backgrounded and both [timeoutSeconds] and any active
+     * file-picker immunity grace window have elapsed. Returns `true` if locked.
+     */
+    @Synchronized
+    fun lockIfBackgroundTimeoutElapsed(timeoutSeconds: Int): Boolean {
+        val remaining = remainingBackgroundLockDelayMs(timeoutSeconds) ?: return false
+        if (remaining > 0L) return false
+        lockNow()
+        return true
     }
 
     fun isUnlocked(): Boolean {
@@ -221,10 +269,37 @@ class VaultSessionManager(
         if (current.sessionId != expectedId || current.slotId != REAL_SLOT) return
         val copy = current.borrowDekCopy()
         try {
-            openSession(REAL_SLOT, copy, enabled)
+            current.wipeKeyMaterial()
+            authRequestGenerationCounter.incrementAndGet()
+            val newId = generationCounter.incrementAndGet()
+            val refreshed = SessionState.Unlocked(
+                sessionId = newId,
+                slotId = REAL_SLOT,
+                internalDekBytes = copy.copyOf(),
+                isDecoyConfiguredInRealVault = enabled,
+                refreshedFromSessionId = expectedId
+            )
+            _sessionState.value = refreshed
         } finally {
             Arrays.fill(copy, 0.toByte())
         }
+    }
+
+    /**
+     * Returns true if the active session is still [expectedSessionId] on [REAL_SLOT] OR is the
+     * immediate [REAL_SLOT] session produced by [refreshRealDecoyPolicy] from [expectedSessionId].
+     * Returns false for any unrelated lock, slot switch, or independent re-unlock.
+     */
+    @Synchronized
+    fun isSameOrRefreshedRealSession(
+        expectedSessionId: Long,
+        expectedDecoyPolicy: Boolean? = null
+    ): Boolean {
+        val current = getActiveSession() ?: return false
+        if (current.slotId != REAL_SLOT) return false
+        if (current.sessionId == expectedSessionId) return true
+        return current.refreshedFromSessionId == expectedSessionId &&
+            (expectedDecoyPolicy == null || current.isDecoyConfiguredInRealVault == expectedDecoyPolicy)
     }
 
     fun getActiveSession(): SessionState.Unlocked? {

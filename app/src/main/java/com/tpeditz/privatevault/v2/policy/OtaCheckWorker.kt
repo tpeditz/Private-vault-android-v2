@@ -51,12 +51,40 @@ class OtaCheckWorker(
             if (otaResult is OtaState.UpdateAvailable || otaResult is OtaState.UpToDate) {
                 app.preferencesRepository.setLastOtaCheckEpochMs(System.currentTimeMillis())
             }
+            if (isRetryableOtaCheckOutcome(otaResult)) {
+                SafeVaultLogger.w("OtaCheckWorker", "Background OTA check failed transiently; scheduling retry")
+                return Result.retry()
+            }
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             SafeVaultLogger.e("OtaCheckWorker", "Background policy sync skipped", e)
             Result.retry()
+        }
+    }
+
+    internal companion object {
+        private val HTTP_STATUS_REGEX = Regex("""Server returned status (\d{3})\b""")
+
+        internal fun isRetryableOtaCheckOutcome(state: OtaState): Boolean = when (state) {
+            is OtaState.PolicyDeferred ->
+                state.detail == UNABLE_TO_VERIFY_UPDATE_MESSAGE ||
+                    state.title == "Unable to Verify Update"
+
+            is OtaState.Error -> when (state.title) {
+                "Connection Error" -> true
+                "Update Check Failed" -> {
+                    val code = HTTP_STATUS_REGEX.find(state.detail)
+                        ?.groupValues
+                        ?.getOrNull(1)
+                        ?.toIntOrNull()
+                    code == 408 || code == 429 || (code != null && code in 500..599)
+                }
+                else -> false
+            }
+
+            else -> false
         }
     }
 }

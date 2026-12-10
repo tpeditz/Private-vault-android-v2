@@ -28,6 +28,12 @@ data class BulkProgressState(
     val total: Int
 )
 
+data class FeedbackSubmissionResult(
+    val id: Long,
+    val isSuccess: Boolean,
+    val message: String
+)
+
 data class PrivacyHealthMetrics(
     val totalItemsCount: Int = 0,
     val averagePasswordScore: Int = 0,
@@ -115,9 +121,11 @@ data class VaultUiState(
             isEnabledByServer = false,
             isMaintenanceActive = false
         ),
+    val isSubmittingFeedback: Boolean = false,
+    val feedbackSubmissionResult: FeedbackSubmissionResult? = null,
 
-    // Incoming Share-to-Vault State
-    val pendingSharedText: String? = null,
+    // Incoming Share-to-Vault State (in-memory only; never persisted to saved instance state)
+    val pendingShareDraft: PendingShareDraft? = null,
 
     // Dialogs and feedback
     val activeSnackbarMessage: String? = null,
@@ -132,3 +140,17 @@ data class VaultUiState(
     val selectionSessionId: Long? = null,
     val bulkProgress: BulkProgressState? = null
 )
+
+data class PendingShareDraft(
+    val id: Long,
+    val saveAsLink: Boolean,
+    val title: String,
+    val content: String,
+    val errorMessage: String? = null,
+    val isSaving: Boolean = false
+)
+
+internal fun VaultUiState.finishPendingShareSave(draftId: Long, saved: Boolean, error: String?): VaultUiState {
+    val draft = pendingShareDraft?.takeIf { it.id == draftId } ?: return this
+    return copy(pendingShareDraft = if (saved) null else draft.copy(isSaving = false, errorMessage = error))
+}
