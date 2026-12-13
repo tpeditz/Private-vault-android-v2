@@ -23,21 +23,23 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.tpeditz.privatevault.v2.ui.components.VaultSearch
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.RestoreFromTrash
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -49,7 +51,6 @@ import com.tpeditz.privatevault.v2.ui.SelectionScope
 import com.tpeditz.privatevault.v2.ui.components.BulkDeleteConfirmDialog
 import com.tpeditz.privatevault.v2.ui.components.BulkProgressBanner
 import com.tpeditz.privatevault.v2.ui.components.VaultSelectionBar
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,8 +69,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.tpeditz.privatevault.v2.ui.NoteDraft
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -97,6 +101,7 @@ fun NotesScreen(
     onRestoreNote: (String) -> Unit,
     onToggleChecklist: (String, String) -> Unit,
     onSearchChange: (String) -> Unit,
+    onRestoreSelected: (Set<String>) -> Unit = {},
     onEnterSelectionMode: (SelectionScope, String?) -> Unit = { _, _ -> },
     onToggleSelection: (SelectionScope, String) -> Unit = { _, _ -> },
     onSelectAll: (SelectionScope, List<String>) -> Unit = { _, _ -> },
@@ -105,7 +110,7 @@ fun NotesScreen(
     onDeleteSelected: (SelectionScope, List<String>, Boolean) -> Unit = { _, _, _ -> },
     onCancelBulkOperation: () -> Unit = {}
 ) {
-    var selectedFilter by remember { mutableStateOf("All") }
+    var selectedFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -125,6 +130,7 @@ fun NotesScreen(
             if (uiState.searchQuery.isBlank()) true else {
                 note.title.contains(uiState.searchQuery, ignoreCase = true) ||
                     note.body.contains(uiState.searchQuery, ignoreCase = true) ||
+                    note.checklistItems.any { it.text.contains(uiState.searchQuery, true) } ||
                     note.tags.any { it.contains(uiState.searchQuery, ignoreCase = true) }
             }
         }.sortedWith(
@@ -136,22 +142,34 @@ fun NotesScreen(
     val isSelectionActive = uiState.selectionScope == SelectionScope.NOTES
     val visibleNoteIds = remember(filteredNotes) { filteredNotes.map { it.id } }
 
+    val selectedVisible = remember(uiState.selectedIds, visibleNoteIds) {
+        uiState.selectedIds.intersect(visibleNoteIds.toSet())
+    }
     androidx.compose.runtime.LaunchedEffect(isSelectionActive, visibleNoteIds) {
         if (isSelectionActive) {
             onNarrowSelection(SelectionScope.NOTES, visibleNoteIds.toSet())
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(selectedFilter, selectedFolderId) {
+    androidx.compose.runtime.LaunchedEffect(selectedFilter, selectedFolderId, uiState.searchQuery) {
         showBulkDeleteConfirm = false
-        if (isSelectionActive) {
-            onClearSelection()
-        }
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (isSelectionActive) {
+                val visibleIds = visibleNoteIds
+                VaultSelectionBar(
+                    selectedCount = selectedVisible.size,
+                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
+                    onToggleSelectAll = { onSelectAll(SelectionScope.NOTES, visibleIds) },
+                    onDeleteSelected = { showBulkDeleteConfirm = true },
+                    onClearSelection = onClearSelection,
+                    onRestore = if (selectedFilter == "Trash") ({
+                        onRestoreSelected(selectedVisible)
+                    }) else null
+                )
+            } else TopAppBar(
                 title = {
                     Text(
                         text = "Notes",
@@ -161,24 +179,18 @@ fun NotesScreen(
                 },
                 actions = {
                     if (!isSelectionActive && filteredNotes.isNotEmpty()) {
-                        TextButton(onClick = { onEnterSelectionMode(SelectionScope.NOTES, null) }) {
-                            Text("Select")
+                        IconButton(onClick = { onEnterSelectionMode(SelectionScope.NOTES, null) }) {
+                            Icon(Icons.Rounded.SelectAll, "Select")
                         }
                     }
+                    if (selectedFilter != "Trash") androidx.compose.material3.FilledIconButton(
+                        onClick = { onNavigateToSecondary(SecondaryDestination.NoteEditor()) }
+                    ) { Icon(Icons.Rounded.Add, "New Note") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { onNavigateToSecondary(SecondaryDestination.NoteEditor()) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "New Note")
-            }
         }
     ) { innerPadding ->
         Column(
@@ -188,24 +200,7 @@ fun NotesScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Search Input
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search notes...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotBlank()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            )
+            VaultSearch(uiState.searchQuery, "Search notes", onSearchChange)
 
             // Filter Chips
             LazyRow(
@@ -216,7 +211,11 @@ fun NotesScreen(
                 items(filters) { f ->
                     FilterChip(
                         selected = selectedFilter == f,
-                        onClick = { selectedFilter = f },
+                        onClick = {
+                            if (isSelectionActive) onClearSelection()
+                            selectedFilter = f
+                            selectedFolderId = null
+                        },
                         label = { Text(f) }
                     )
                 }
@@ -227,11 +226,12 @@ fun NotesScreen(
                     FilterChip(
                         selected = selectedFolderId == folder.id,
                         onClick = {
+                            if (isSelectionActive) onClearSelection()
                             selectedFolderId = if (selectedFolderId == folder.id) null else folder.id
                         },
                         label = { Text(folder.name) },
                         leadingIcon = {
-                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     )
                 }
@@ -241,16 +241,7 @@ fun NotesScreen(
                 BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
             }
 
-            if (isSelectionActive) {
-                val visibleIds = filteredNotes.map { it.id }
-                VaultSelectionBar(
-                    selectedCount = uiState.selectedIds.size,
-                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
-                    onToggleSelectAll = { onSelectAll(SelectionScope.NOTES, visibleIds) },
-                    onDeleteSelected = { showBulkDeleteConfirm = true },
-                    onClearSelection = onClearSelection
-                )
-            }
+
 
             if (filteredNotes.isEmpty()) {
                 Box(
@@ -261,14 +252,14 @@ fun NotesScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Default.Description,
+                            imageVector = Icons.Rounded.Description,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = if (uiState.searchQuery.isNotBlank()) "No notes match your search" else "No notes here yet. Tap + to create one.",
+                            text = if (uiState.searchQuery.isNotBlank()) "No notes match your search" else emptyFilterText(selectedFilter, selectedFolderId, "notes"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -277,7 +268,7 @@ fun NotesScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredNotes, key = { it.id }) { note ->
@@ -289,6 +280,8 @@ fun NotesScreen(
                             onClick = {
                                 if (isSelectionActive) {
                                     onToggleSelection(SelectionScope.NOTES, note.id)
+                                } else if (note.isTrashed) {
+                                    onEnterSelectionMode(SelectionScope.NOTES, note.id)
                                 } else {
                                     onNavigateToSecondary(SecondaryDestination.NoteEditor(note.id))
                                 }
@@ -310,14 +303,14 @@ fun NotesScreen(
         }
     }
 
-    if (showBulkDeleteConfirm && isSelectionActive && uiState.selectedIds.isNotEmpty()) {
+    if (showBulkDeleteConfirm && isSelectionActive && selectedVisible.isNotEmpty()) {
         val permanent = selectedFilter == "Trash"
         BulkDeleteConfirmDialog(
-            count = uiState.selectedIds.size,
+            count = selectedVisible.size,
             movesToTrash = !permanent,
             onConfirm = {
                 showBulkDeleteConfirm = false
-                onDeleteSelected(SelectionScope.NOTES, uiState.selectedIds.toList(), permanent)
+                onDeleteSelected(SelectionScope.NOTES, selectedVisible.toList(), permanent)
             },
             onDismiss = { showBulkDeleteConfirm = false }
         )
@@ -339,13 +332,17 @@ fun NoteCardItem(
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (isSelectionMode) Modifier.semantics { selected = isSelected } else Modifier)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
+            containerColor = androidx.compose.animation.animateColorAsState(
+                if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                label = "Selection tint"
+            ).value
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -357,7 +354,7 @@ fun NoteCardItem(
                 if (isSelectionMode) {
                     Checkbox(
                         checked = isSelected,
-                        onCheckedChange = { onClick() }
+                        onCheckedChange = null
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                 }
@@ -371,7 +368,7 @@ fun NoteCardItem(
                 )
                 if (note.isPinned) {
                     Icon(
-                        imageVector = Icons.Default.PushPin,
+                        imageVector = Icons.Rounded.PushPin,
                         contentDescription = "Pinned",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
@@ -380,7 +377,7 @@ fun NoteCardItem(
                 if (note.isFavorite) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Icon(
-                        imageVector = Icons.Default.Favorite,
+                        imageVector = Icons.Rounded.Favorite,
                         contentDescription = "Favorite",
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(18.dp)
@@ -400,7 +397,7 @@ fun NoteCardItem(
                         ) {
                             Checkbox(
                                 checked = entry.isChecked,
-                                onCheckedChange = { onToggleChecklist(entry.id) },
+                                onCheckedChange = if (isSelectionMode || note.isTrashed) null else ({ _: Boolean -> onToggleChecklist(entry.id) }),
                                 modifier = Modifier.size(24.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -418,7 +415,7 @@ fun NoteCardItem(
                         Text(
                             text = "+ ${note.checklistItems.size - 3} more items",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -445,13 +442,13 @@ fun NoteCardItem(
                 Text(
                     text = dateStr,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                if (note.isTrashed) {
+                if (note.isTrashed && !isSelectionMode) {
                     Row {
-                        IconButton(onClick = onRestore, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.RestoreFromTrash, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
+                        IconButton(onClick = onRestore, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.RestoreFromTrash, contentDescription = "Restore", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -462,16 +459,21 @@ fun NoteCardItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NoteEditorScreen(
+internal fun NoteEditorScreen(
     noteId: String?,
     uiState: VaultUiState,
     onSaveNote: (NoteRecord, (Boolean, String?) -> Unit) -> Unit,
     onDeleteNote: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    retained: NoteDraft? = null
 ) {
-    val existingNote = remember(noteId) { uiState.notes.find { it.id == noteId } }
-    val stableNoteId = remember(noteId) { existingNote?.id ?: java.util.UUID.randomUUID().toString() }
-    val initialCreatedAtEpochMs = remember(noteId) { existingNote?.createdAtEpochMs ?: System.currentTimeMillis() }
+    val draft = retained ?: remember(noteId) { NoteDraft(uiState.notes.find { it.id == noteId }) }
+    androidx.compose.runtime.LaunchedEffect(draft, draft.saved.value) {
+        if (draft.saved.value) onBack()
+    }
+    val existingNote = draft.original
+    val stableNoteId = draft.id
+    val initialCreatedAtEpochMs = draft.createdAt
     val initialTitle = remember(noteId) { existingNote?.title.orEmpty() }
     val initialBody = remember(noteId) { existingNote?.body.orEmpty() }
     val initialFormat = remember(noteId) { existingNote?.format ?: NoteBodyFormat.PLAIN_TEXT }
@@ -479,29 +481,26 @@ fun NoteEditorScreen(
     val initialFavorite = remember(noteId) { existingNote?.isFavorite ?: false }
     val initialChecklist = remember(noteId) { existingNote?.checklistItems.orEmpty() }
 
-    var title by remember(noteId) { mutableStateOf(initialTitle) }
-    var body by remember(noteId) { mutableStateOf(initialBody) }
-    var format by remember(noteId) { mutableStateOf(initialFormat) }
-    var isPinned by remember(noteId) { mutableStateOf(initialPinned) }
-    var isFavorite by remember(noteId) { mutableStateOf(initialFavorite) }
-
-    val checklistEntries = remember(noteId) {
-        mutableStateListOf<ChecklistEntry>().apply {
-            addAll(initialChecklist)
+    var title by draft.title
+    var body by draft.body
+    var format by draft.format
+    var isPinned by draft.pinned
+    var isFavorite by draft.favorite
+    val checklistEntries = draft.checklist
+    var newChecklistText by draft.pending
+    var isSaving by draft.saving
+    var saveError by draft.error
+    var showUnsavedDialog by remember(noteId) { mutableStateOf(false) }
+    var archived by draft.archived
+    var confirmTrash by remember { mutableStateOf(false) }
+    if (confirmTrash && existingNote != null) {
+        ConfirmAction("Move note to Trash?", "You can restore it from Trash.", "Move to Trash", { confirmTrash = false }) {
+            onDeleteNote(existingNote.id)
+            onBack()
         }
     }
-
-    var newChecklistText by remember(noteId) { mutableStateOf("") }
-    var isSaving by remember(noteId) { mutableStateOf(false) }
-    var saveError by remember(noteId) { mutableStateOf<String?>(null) }
-    var showUnsavedDialog by remember(noteId) { mutableStateOf(false) }
-    val isEditorActive = remember(noteId) { mutableStateOf(true) }
-    androidx.compose.runtime.DisposableEffect(noteId) {
-        isEditorActive.value = true
-        onDispose { isEditorActive.value = false }
-    }
-
     val hasUnsavedChanges =
+        archived != (existingNote?.isArchived ?: false) ||
         title != initialTitle ||
             body != initialBody ||
             format != initialFormat ||
@@ -546,21 +545,16 @@ fun NoteEditorScreen(
             checklistItems = checklistEntries.toList(),
             isPinned = isPinned,
             isFavorite = isFavorite,
+            isArchived = archived,
             createdAtEpochMs = initialCreatedAtEpochMs,
             updatedAtEpochMs = System.currentTimeMillis()
         )
         onSaveNote(record) { success, errorMessage ->
-            if (!isEditorActive.value) return@onSaveNote
-            isSaving = false
-            if (success) {
-                onBack()
-            } else {
-                saveError = errorMessage ?: "Could not save note."
-            }
+            draft.complete(if (success) null else errorMessage ?: "Could not save note.")
         }
     }
 
-    BackHandler(enabled = !isSaving) {
+    BackHandler {
         attemptBackNavigation()
     }
 
@@ -570,7 +564,7 @@ fun NoteEditorScreen(
                 title = { Text(if (noteId == null) "New Note" else "Edit Note") },
                 navigationIcon = {
                     IconButton(onClick = { attemptBackNavigation() }, enabled = !isSaving) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
@@ -582,7 +576,7 @@ fun NoteEditorScreen(
                         enabled = !isSaving
                     ) {
                         Icon(
-                            Icons.Default.PushPin,
+                            Icons.Rounded.PushPin,
                             contentDescription = "Pin",
                             tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                         )
@@ -595,7 +589,7 @@ fun NoteEditorScreen(
                         enabled = !isSaving
                     ) {
                         Icon(
-                            if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = "Favorite",
                             tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
                         )
@@ -603,12 +597,11 @@ fun NoteEditorScreen(
                     if (existingNote != null) {
                         IconButton(
                             onClick = {
-                                onDeleteNote(existingNote.id)
-                                onBack()
+                                confirmTrash = true
                             },
                             enabled = !isSaving
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, contentDescription = "Move note to Trash", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -689,7 +682,7 @@ fun NoteEditorScreen(
                             },
                             enabled = !isSaving
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = "Add Item")
+                            Icon(Icons.Rounded.Add, contentDescription = "Add Item")
                         }
                     }
 
@@ -732,7 +725,7 @@ fun NoteEditorScreen(
                                     },
                                     enabled = !isSaving
                                 ) {
-                                    Icon(Icons.Default.Clear, contentDescription = "Remove")
+                                    Icon(Icons.Rounded.Clear, contentDescription = "Remove")
                                 }
                             }
                         }
@@ -754,6 +747,8 @@ fun NoteEditorScreen(
                 }
             }
 
+            FilterChip(selected = archived, enabled = !isSaving, onClick = { archived = !archived },
+                label = { Text(if (archived) "Archived" else "Archive") })
             if (saveError != null) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -778,7 +773,7 @@ fun NoteEditorScreen(
                 Text(
                     text = statusLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
                     onClick = { performExplicitSave() },

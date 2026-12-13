@@ -33,6 +33,40 @@ class UpgradeRegressionTest {
     val tempFolder = TemporaryFolder()
 
     @Test
+    fun editorMemorySurvivesActivityRecreationButClearsOnDiscardAndLock() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val sessions = VaultSessionManager()
+        sessions.openSession(VaultSessionManager.REAL_SLOT, ByteArray(32) { 0x42 }, false)
+        val repository = VaultRepository(InMemoryVaultDao(), sessions, tempFolder.newFolder(), tempFolder.newFolder())
+        val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
+                context, repository, sessions, AppPreferencesRepository(context), SensitiveClipboardManager(context),
+                OtaUpdateManager(context = context), GoogleDriveSyncManager()
+            ) as T
+        }
+        val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup()
+        fun vm() = androidx.lifecycle.ViewModelProvider(activity.get(), factory)[VaultViewModel::class.java]
+        val original = vm()
+        ShadowLooper.idleMainLooper()
+        val route = SecondaryDestination.PasswordEditor()
+        original.navigateToSecondary(route)
+        val first = original.currentEditor(route) as LoginDraft
+        first.username.value = "dummy"
+        activity.recreate()
+        ShadowLooper.idleMainLooper()
+        assertTrue(vm().currentEditor(route) === first)
+        vm().navigateBack()
+        vm().navigateToSecondary(route)
+        assertTrue((vm().currentEditor(route) as LoginDraft).username.value.isEmpty())
+        sessions.lockNow()
+        assertEquals(null, vm().currentEditor(route))
+        ShadowLooper.idleMainLooper()
+        assertEquals(SecondaryDestination.None, vm().uiState.value.currentSecondary)
+        activity.pause().stop().destroy()
+    }
+
+    @Test
     fun sharedSaveCompletionAppliesOnlyToTheDraftThatWasSubmitted() {
         val first = PendingShareDraft(1L, false, "First", "First share", isSaving = true)
         val second = PendingShareDraft(2L, true, "Second", "https://example.com")
@@ -286,7 +320,9 @@ class UpgradeRegressionTest {
         // Simulate c-restored being restored in DB while UI still holds stale selection
         vm.enterSelectionMode(SelectionScope.PASSWORDS, "c-trashed")
         vm.toggleSelection(SelectionScope.PASSWORDS, "c-restored")
-        repository.saveItem(restoredCred.copy(isTrashed = false), expectedSessionId = session.sessionId)
+        assertTrue(repository.restoreTrashedRecord(restoredCred.id, CredentialRecord::class, session.sessionId))
+        assertFalse(repository.restoreTrashedRecord(restoredCred.id, CredentialRecord::class, session.sessionId))
+        assertFalse(repository.restoreTrashedRecord(trashedCred.id, NoteRecord::class, session.sessionId))
 
         val latch = CountDownLatch(1)
         var deletedCount = -1

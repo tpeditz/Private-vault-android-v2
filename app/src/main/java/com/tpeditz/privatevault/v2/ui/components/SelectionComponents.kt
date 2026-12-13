@@ -2,28 +2,33 @@ package com.tpeditz.privatevault.v2.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Deselect
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,7 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tpeditz.privatevault.v2.ui.BulkProgressState
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultSelectionBar(
     selectedCount: Int,
@@ -46,76 +51,54 @@ fun VaultSelectionBar(
     onToggleSelectAll: () -> Unit,
     onDeleteSelected: () -> Unit,
     onClearSelection: () -> Unit,
+    onRestore: (() -> Unit)? = null,
+    onAlbum: (() -> Unit)? = null,
     onSaveToGallery: (() -> Unit)? = null,
     onExportToFiles: (() -> Unit)? = null
 ) {
-    ElevatedCard(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        )
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "$selectedCount selected",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onToggleSelectAll) {
-                        Icon(Icons.Default.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(if (allSelected) "Deselect all" else "Select all")
-                    }
-                    IconButton(onClick = onClearSelection) {
-                        Icon(Icons.Default.Close, contentDescription = "Exit selection mode")
-                    }
+    var expanded by remember { mutableStateOf(false) }
+    val enabled = selectedCount > 0
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        navigationIcon = {
+            IconButton(onClick = onClearSelection) {
+                Icon(Icons.Rounded.Close, "Exit selection mode")
+            }
+        },
+        title = {
+            Text(if (enabled) "$selectedCount selected" else "Select items", style = MaterialTheme.typography.titleMedium,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        },
+        actions = {
+            IconToggleButton(checked = allSelected, onCheckedChange = { onToggleSelectAll() }) {
+                Icon(if (allSelected) Icons.Rounded.Deselect else Icons.Rounded.SelectAll, if (allSelected) "Deselect all" else "Select all")
+            }
+            if (onRestore != null) {
+                IconButton(onClick = onRestore, enabled = enabled) {
+                    Icon(Icons.Rounded.RestoreFromTrash, "Restore selected")
                 }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (onSaveToGallery != null) {
-                    FilledTonalButton(
-                        onClick = onSaveToGallery,
-                        enabled = selectedCount > 0
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Save to Gallery")
+            IconButton(onClick = onDeleteSelected, enabled = enabled) {
+                Icon(Icons.Rounded.Delete, "Delete selected",
+                    tint = if (enabled) MaterialTheme.colorScheme.error else LocalContentColor.current)
+            }
+            if (onExportToFiles != null || onSaveToGallery != null || onAlbum != null) {
+                androidx.compose.foundation.layout.Box {
+                    IconButton(onClick = { expanded = true }, enabled = enabled) {
+                        Icon(Icons.Rounded.MoreVert, "More actions")
                     }
-                }
-                if (onExportToFiles != null) {
-                    FilledTonalButton(
-                        onClick = onExportToFiles,
-                        enabled = selectedCount > 0
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Export to Files")
+                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        if (onAlbum != null) DropdownMenuItem(text = { Text("Move to album") },
+                            onClick = { expanded = false; onAlbum() })
+                        if (onSaveToGallery != null) DropdownMenuItem(text = { Text("Save to Gallery") },
+                            onClick = { expanded = false; onSaveToGallery() })
+                        if (onExportToFiles != null) DropdownMenuItem(text = { Text("Export to Files") },
+                            onClick = { expanded = false; onExportToFiles() })
                     }
-                }
-                Button(
-                    onClick = onDeleteSelected,
-                    enabled = selectedCount > 0,
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Delete")
                 }
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -165,17 +148,13 @@ fun BulkDeleteConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val items = if (count == 1) "1 item" else "$count items"
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (movesToTrash) "Move $count item(s) to Trash?" else "Permanently delete $count item(s)?") },
+        title = { Text(if (movesToTrash) "Move $items to Trash?" else "Permanently delete $items?") },
         text = {
-            Text(
-                if (movesToTrash) {
-                    "The selected $count item(s) will be moved to Trash. You can restore them later from the Trash filter."
-                } else {
-                    "This will permanently delete the selected $count item(s) and any associated encrypted vault files. This cannot be undone."
-                }
-            )
+            Text(if (movesToTrash) "You can restore your selection from Trash."
+                else "The selected items and their vault files will be deleted permanently. This cannot be undone.")
         },
         confirmButton = {
             Button(
@@ -206,7 +185,7 @@ fun BulkExportDisclosureDialog(
     val fullMessage = if (detailNote.isNullOrBlank()) baseMessage else "$baseMessage\n\n$detailNote"
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("$actionLabel ($count item(s))") },
+        title = { Text("$actionLabel ($count ${if (count == 1) "item" else "items"})") },
         text = { Text(fullMessage) },
         confirmButton = {
             Button(onClick = onConfirm) {

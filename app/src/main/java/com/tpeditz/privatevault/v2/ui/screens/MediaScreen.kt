@@ -5,6 +5,10 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,24 +29,24 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.Photo
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import com.tpeditz.privatevault.v2.ui.LinkDraft
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,7 +94,7 @@ import java.util.Locale
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
 import com.tpeditz.privatevault.v2.ui.SelectionScope
@@ -108,6 +113,7 @@ fun MediaScreen(
     onDeleteMedia: (String) -> Unit,
     onDeleteDocument: (String) -> Unit,
     onDeleteLink: (String) -> Unit,
+    onMoveToAlbum: (Set<String>, String) -> Unit = { _, _ -> },
     onCreateAlbum: (String) -> Unit = {},
     onDeleteAlbum: (String) -> Unit = {},
     onLoadThumbnail: (suspend (MediaRecord) -> ByteArray?)? = null,
@@ -120,10 +126,51 @@ fun MediaScreen(
     onExportSelectedToFiles: (SelectionScope, List<String>) -> Unit = { _, _ -> },
     onCancelBulkOperation: () -> Unit = {}
 ) {
-    var selectedTab by remember { mutableStateOf(0) } // 0: Photos & Videos, 1: Documents, 2: Links, 3: Albums
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(0) } // 0: Photos & Videos, 1: Documents, 2: Links, 3: Albums
     var showCreateAlbumDialog by remember { mutableStateOf(false) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var pendingExportAction by remember { mutableStateOf<String?>(null) } // "gallery" | "files"
+
+    var openAlbum by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var moveDialog by remember { mutableStateOf(false) }
+    var pendingRemoval by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val album = uiState.albums.find { it.id == openAlbum }
+    val visibleMedia = remember(uiState.media, album) {
+        if (album == null) uiState.media else uiState.media.filter { it.albumId == album.id }
+    }
+    pendingRemoval?.let { (kind, id) ->
+        ConfirmAction("Delete $kind permanently?",
+            if (kind == "album") "Your photos and videos will stay in the vault." else "This cannot be undone.",
+            "Delete permanently", { pendingRemoval = null }) {
+            when (kind) {
+                "document" -> onDeleteDocument(id)
+                "link" -> onDeleteLink(id)
+                "album" -> onDeleteAlbum(id)
+            }
+        }
+    }
+    if (moveDialog) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { moveDialog = false },
+        title = { Text("Move to album") },
+        text = {
+            LazyColumn {
+                items(uiState.albums, key = { it.id }) { destination ->
+                    TextButton(onClick = {
+                        moveDialog = false
+                        onMoveToAlbum(uiState.selectedIds, destination.id)
+                    }, modifier = Modifier.fillMaxWidth()) { Text(destination.name) }
+                }
+                item {
+                    if (uiState.albums.isEmpty()) Text("Create an album in Albums first.")
+                    else TextButton(onClick = {
+                        moveDialog = false
+                        onMoveToAlbum(uiState.selectedIds, "")
+                    }) { Text("Remove from album") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { moveDialog = false }) { Text("Cancel") } }
+    )
 
     val currentTabScope = when (selectedTab) {
         0 -> SelectionScope.PHOTOS_VIDEOS
@@ -133,7 +180,7 @@ fun MediaScreen(
     }
     val isSelectionActive = currentTabScope != SelectionScope.NONE && uiState.selectionScope == currentTabScope
     val currentTabHasItems = when (selectedTab) {
-        0 -> uiState.media.isNotEmpty()
+        0 -> visibleMedia.isNotEmpty()
         1 -> uiState.documents.isNotEmpty()
         2 -> uiState.secureLinks.isNotEmpty()
         else -> false
@@ -141,66 +188,9 @@ fun MediaScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Text("Media Vault", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
-                },
-                actions = {
-                    if (!isSelectionActive && currentTabHasItems && currentTabScope != SelectionScope.NONE) {
-                        TextButton(onClick = { onEnterSelectionMode(currentTabScope, null) }) {
-                            Text("Select")
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = {
-                    when (selectedTab) {
-                        0 -> onPickMedia()
-                        1 -> onPickDocument()
-                        2 -> onNavigateToSecondary(SecondaryDestination.LinkEditor())
-                        3 -> showCreateAlbumDialog = true
-                        else -> onPickMedia()
-                    }
-                },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Import or Add")
-            }
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            TabRow(
-                selectedTabIndex = selectedTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-                    .clip(RoundedCornerShape(14.dp))
-            ) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0; onClearSelection() }, text = { Text("Photos/Videos", maxLines = 1, softWrap = false) })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1; onClearSelection() }, text = { Text("Documents", maxLines = 1, softWrap = false) })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2; onClearSelection() }, text = { Text("Secure Links", maxLines = 1, softWrap = false) })
-                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3; onClearSelection() }, text = { Text("Albums", maxLines = 1, softWrap = false) })
-            }
-
-            uiState.bulkProgress?.let { progress ->
-                BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
-            }
-
             if (isSelectionActive) {
                 val visibleIds = when (currentTabScope) {
-                    SelectionScope.PHOTOS_VIDEOS -> uiState.media.map { it.id }
+                    SelectionScope.PHOTOS_VIDEOS -> visibleMedia.map { it.id }
                     SelectionScope.DOCUMENTS -> uiState.documents.map { it.id }
                     SelectionScope.SECURE_LINKS -> uiState.secureLinks.map { it.id }
                     else -> emptyList()
@@ -211,6 +201,7 @@ fun MediaScreen(
                     onToggleSelectAll = { onSelectAll(currentTabScope, visibleIds) },
                     onDeleteSelected = { showBulkDeleteConfirm = true },
                     onClearSelection = onClearSelection,
+                    onAlbum = if (currentTabScope == SelectionScope.PHOTOS_VIDEOS) ({ moveDialog = true }) else null,
                     onSaveToGallery = if (currentTabScope == SelectionScope.PHOTOS_VIDEOS) {
                         { pendingExportAction = "gallery" }
                     } else null,
@@ -218,11 +209,69 @@ fun MediaScreen(
                         { pendingExportAction = "files" }
                     } else null
                 )
+            } else TopAppBar(
+                title = {
+                    Text("Media", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                },
+                actions = {
+                    if (!isSelectionActive && currentTabHasItems && currentTabScope != SelectionScope.NONE) {
+                        IconButton(onClick = { onEnterSelectionMode(currentTabScope, null) }) {
+                            Icon(Icons.Rounded.SelectAll, "Select")
+                        }
+                    }
+                    androidx.compose.material3.FilledIconButton(
+                        onClick = {
+                            when (selectedTab) {
+                                0 -> { openAlbum = ""; onPickMedia() }
+                                1 -> onPickDocument()
+                                2 -> onNavigateToSecondary(SecondaryDestination.LinkEditor())
+                                3 -> showCreateAlbumDialog = true
+                                else -> onPickMedia()
+                            }
+                        }
+                    ) { Icon(Icons.Rounded.Add, listOf("Import media", "Import document", "Add link", "Create album")[selectedTab]) }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
+            )
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            androidx.compose.material3.ScrollableTabRow(edgePadding = 0.dp,
+                selectedTabIndex = selectedTab,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(14.dp))
+            ) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0; openAlbum = ""; onClearSelection() }, text = { Text("Photos/Videos", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1; onClearSelection() }, text = { Text("Documents", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2; onClearSelection() }, text = { Text("Secure Links", maxLines = 1, softWrap = false) })
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3; onClearSelection() }, text = { Text("Albums", maxLines = 1, softWrap = false) })
             }
 
+            if (selectedTab == 0 && album != null) {
+                TextButton(onClick = { openAlbum = ""; onClearSelection() }) {
+                    Text("All media  /  ${album.name}  ×", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            uiState.bulkProgress?.let { progress ->
+                BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
+            }
+
+
+
             when (selectedTab) {
-                0 -> PhotosAndVideosSection(
-                    mediaList = uiState.media,
+                0 -> if (album != null && visibleMedia.isEmpty()) {
+                    EmptyMediaState("This album is empty. Select photos in All media, then choose Move to album from More actions.", Icons.Rounded.PhotoLibrary)
+                } else PhotosAndVideosSection(
+                    mediaList = visibleMedia,
                     isSelectionMode = uiState.selectionScope == SelectionScope.PHOTOS_VIDEOS,
                     selectedIds = uiState.selectedIds,
                     onNavigateToSecondary = onNavigateToSecondary,
@@ -237,7 +286,7 @@ fun MediaScreen(
                     onNavigateToSecondary = onNavigateToSecondary,
                     onEnterSelection = { id -> onEnterSelectionMode(SelectionScope.DOCUMENTS, id) },
                     onToggleSelection = { id -> onToggleSelection(SelectionScope.DOCUMENTS, id) },
-                    onDeleteDocument = onDeleteDocument
+                    onDeleteDocument = { pendingRemoval = "document" to it }
                 )
                 2 -> SecureLinksSection(
                     links = uiState.secureLinks,
@@ -245,9 +294,13 @@ fun MediaScreen(
                     selectedIds = uiState.selectedIds,
                     onEnterSelection = { id -> onEnterSelectionMode(SelectionScope.SECURE_LINKS, id) },
                     onToggleSelection = { id -> onToggleSelection(SelectionScope.SECURE_LINKS, id) },
-                    onDeleteLink = onDeleteLink
+                    onEdit = { onNavigateToSecondary(SecondaryDestination.LinkEditor(it)) },
+                    onDeleteLink = { pendingRemoval = "link" to it }
                 )
-                3 -> AlbumsSection(uiState.albums, onDeleteAlbum)
+                3 -> AlbumsSection(uiState.albums, { pendingRemoval = "album" to it }) {
+                    openAlbum = it
+                    selectedTab = 0
+                }
             }
         }
     }
@@ -333,11 +386,11 @@ fun PhotosAndVideosSection(
     onLoadThumbnail: (suspend (MediaRecord) -> ByteArray?)? = null
 ) {
     if (mediaList.isEmpty()) {
-        EmptyMediaState("No photos or videos encrypted yet. Tap + to import.", Icons.Default.PhotoLibrary)
+        EmptyMediaState("No photos or videos encrypted yet. Tap + to import.", Icons.Rounded.PhotoLibrary)
     } else {
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -398,7 +451,7 @@ fun PhotosAndVideosSection(
                             )
                         } else {
                             Icon(
-                                imageVector = if (item.mediaKind == MediaKind.VIDEO) Icons.Default.VideoLibrary else Icons.Default.Photo,
+                                imageVector = if (item.mediaKind == MediaKind.VIDEO) Icons.Rounded.VideoLibrary else Icons.Rounded.Photo,
                                 contentDescription = item.title.ifBlank { item.originalFileName },
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(32.dp)
@@ -406,7 +459,7 @@ fun PhotosAndVideosSection(
                         }
                         if (isSelectionMode) {
                             Icon(
-                                imageVector = Icons.Default.CheckCircle,
+                                imageVector = Icons.Rounded.CheckCircle,
                                 contentDescription = if (isSelected) "Selected" else "Not selected",
                                 tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
                                 modifier = Modifier
@@ -449,10 +502,10 @@ fun DocumentsSection(
     onDeleteDocument: (String) -> Unit
 ) {
     if (documents.isEmpty()) {
-        EmptyMediaState("No encrypted documents yet. Tap + to import a file.", Icons.Default.Description)
+        EmptyMediaState("No encrypted documents yet. Tap + to import a file.", Icons.Rounded.Description)
     } else {
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(documents, key = { it.id }) { doc ->
@@ -483,7 +536,7 @@ fun DocumentsSection(
                             Spacer(modifier = Modifier.width(6.dp))
                         }
                         Icon(
-                            imageVector = Icons.Default.Description,
+                            imageVector = Icons.Rounded.Description,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(24.dp)
@@ -504,8 +557,8 @@ fun DocumentsSection(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { onDeleteDocument(doc.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                        if (!isSelectionMode) IconButton(onClick = { onDeleteDocument(doc.id) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete permanently", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -522,15 +575,16 @@ fun SecureLinksSection(
     selectedIds: Set<String> = emptySet(),
     onEnterSelection: (String) -> Unit = {},
     onToggleSelection: (String) -> Unit = {},
+    onEdit: (String) -> Unit = {},
     onDeleteLink: (String) -> Unit
 ) {
     val context = LocalContext.current
 
     if (links.isEmpty()) {
-        EmptyMediaState("No secure links saved yet. Tap + to save one.", Icons.Default.Bookmark)
+        EmptyMediaState("No secure links saved yet. Tap + to save one.", Icons.Rounded.Bookmark)
     } else {
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(links, key = { it.id }) { link ->
@@ -540,7 +594,7 @@ fun SecureLinksSection(
                         .fillMaxWidth()
                         .combinedClickable(
                             onClick = {
-                                if (isSelectionMode) onToggleSelection(link.id)
+                                if (isSelectionMode) onToggleSelection(link.id) else onEdit(link.id)
                             },
                             onLongClick = {
                                 if (!isSelectionMode) onEnterSelection(link.id)
@@ -560,9 +614,9 @@ fun SecureLinksSection(
                             Spacer(modifier = Modifier.width(6.dp))
                         }
                         val icon = when (link.category) {
-                            SecureLinkCategory.MOVIES, SecureLinkCategory.SERIES -> Icons.Default.Movie
-                            SecureLinkCategory.VIDEOS -> Icons.Default.PlayCircle
-                            else -> Icons.Default.Bookmark
+                            SecureLinkCategory.MOVIES, SecureLinkCategory.SERIES -> Icons.Rounded.Movie
+                            SecureLinkCategory.VIDEOS -> Icons.Rounded.PlayCircle
+                            else -> Icons.Rounded.Bookmark
                         }
                         Icon(
                             imageVector = icon,
@@ -587,12 +641,11 @@ fun SecureLinksSection(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(
+                        if (!isSelectionMode) IconButton(
                             onClick = {
                                 val rawUrl = link.url.trim()
                                 val parsed = runCatching { Uri.parse(rawUrl) }.getOrNull()
-                                val scheme = parsed?.scheme?.lowercase()
-                                if (parsed != null && (scheme == "https" || scheme == "http")) {
+                                if (parsed != null && isWebLink(rawUrl)) {
                                     runCatching {
                                         val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
                                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -614,10 +667,10 @@ fun SecureLinksSection(
                                 }
                             }
                         ) {
-                            Icon(Icons.Default.OpenInBrowser, contentDescription = "Open in browser")
+                            Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open in browser")
                         }
-                        IconButton(onClick = { onDeleteLink(link.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                        if (!isSelectionMode) IconButton(onClick = { onDeleteLink(link.id) }) {
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete permanently", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -629,18 +682,19 @@ fun SecureLinksSection(
 @Composable
 fun AlbumsSection(
     albums: List<com.tpeditz.privatevault.v2.data.VaultAlbumRecord>,
-    onDeleteAlbum: (String) -> Unit = {}
+    onDeleteAlbum: (String) -> Unit = {},
+    onOpen: (String) -> Unit = {}
 ) {
     if (albums.isEmpty()) {
-        EmptyMediaState("No albums created yet. Tap + to create one.", Icons.Default.Folder)
+        EmptyMediaState("No albums created yet. Tap + to create one.", Icons.Rounded.Folder)
     } else {
         LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             items(albums, key = { it.id }) { album ->
                 OutlinedCard(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clickable { onOpen(album.id) },
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Row(
@@ -650,13 +704,13 @@ fun AlbumsSection(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(14.dp))
                             Text(album.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                         }
                         IconButton(onClick = { onDeleteAlbum(album.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Album", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, contentDescription = "Delete Album", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -711,25 +765,47 @@ fun formatFileSize(bytes: Long): String {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LinkEditorScreen(
+internal fun LinkEditorScreen(
     linkId: String?,
     uiState: VaultUiState,
-    onSaveLink: (SecureLinkRecord) -> Unit,
-    onBack: () -> Unit
+    onSaveLink: (SecureLinkRecord, (String?) -> Unit) -> Unit,
+    onBack: () -> Unit,
+    retained: LinkDraft? = null
 ) {
-    val existing = remember(linkId) { uiState.secureLinks.find { it.id == linkId } }
-    var title by remember { mutableStateOf(existing?.title.orEmpty()) }
-    var url by remember { mutableStateOf(existing?.url.orEmpty()) }
-    var category by remember { mutableStateOf(existing?.category ?: SecureLinkCategory.WEBSITES) }
-    var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
-
+    val draft = retained ?: remember(linkId) { LinkDraft(uiState.secureLinks.find { it.id == linkId }) }
+    androidx.compose.runtime.LaunchedEffect(draft, draft.saved.value) {
+        if (draft.saved.value) onBack()
+    }
+    val existing = draft.original
+    var title by draft.title
+    var url by draft.url
+    var notes by draft.notes
+    val category = existing?.category ?: SecureLinkCategory.WEBSITES
+    var validate by draft.validate
+    var saving by draft.saving
+    var error by draft.error
+    error?.let { message ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { error = null },
+            title = { Text("Couldn’t save") }, text = { Text(message) },
+            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } })
+    }
+    val dirty = title != existing?.title.orEmpty() || url != existing?.url.orEmpty() || notes != existing?.notes.orEmpty()
+    fun save() {
+        if (saving) return
+        validate = true
+        if (title.isBlank() || !isWebLink(url)) return
+        saving = true
+        val base = existing ?: SecureLinkRecord(title = title, url = url)
+        onSaveLink(base.copy(title = title, url = url.trim(), category = category, notes = notes), draft::complete)
+    }
+    val requestBack = EditorGuard(dirty, saving, onBack) { save() }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (linkId == null) "Save Link" else "Edit Link") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    IconButton(onClick = requestBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
@@ -739,6 +815,9 @@ fun LinkEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -746,6 +825,8 @@ fun LinkEditorScreen(
                 value = title,
                 onValueChange = { title = it },
                 label = { Text("Title") },
+                isError = validate && title.isBlank(),
+                supportingText = if (validate && title.isBlank()) { { Text("Enter a title.") } } else null,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -754,6 +835,12 @@ fun LinkEditorScreen(
                 value = url,
                 onValueChange = { url = it },
                 label = { Text("URL") },
+                isError = validate && !isWebLink(url),
+                supportingText = if (validate && !isWebLink(url)) {
+                    { Text("Enter an HTTP or HTTPS address with a host, such as https://example.com.") }
+                } else null,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -767,18 +854,7 @@ fun LinkEditorScreen(
 
             Spacer(modifier = Modifier.height(10.dp))
             Button(
-                onClick = {
-                    if (title.isNotBlank() && url.isNotBlank()) {
-                        val record = (existing ?: SecureLinkRecord(title = title, url = url)).copy(
-                            title = title,
-                            url = url,
-                            category = category,
-                            notes = notes
-                        )
-                        onSaveLink(record)
-                        onBack()
-                    }
-                },
+                onClick = { save() },
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text("Save Link")
@@ -786,3 +862,9 @@ fun LinkEditorScreen(
         }
     }
 }
+
+internal fun isWebLink(input: String): Boolean = runCatching {
+    val uri = java.net.URI(input.trim())
+    (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) &&
+        !uri.host.isNullOrBlank() && uri.port in -1..65535
+}.getOrDefault(false)

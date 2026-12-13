@@ -39,6 +39,8 @@ data class PrivacyHealthMetrics(
     val averagePasswordScore: Int = 0,
     val weakPasswordsCount: Int = 0,
     val reusedPasswordsCount: Int = 0,
+    val lastFullLocalMs: Long = 0L,
+    val lastPartialLocalMs: Long = 0L,
     val lastLocalBackupEpochMs: Long = 0L,
     val lastCloudBackupEpochMs: Long = 0L,
     val isAutoBackupEnabled: Boolean = false,

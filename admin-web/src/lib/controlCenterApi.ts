@@ -28,6 +28,7 @@ export interface ControlCenterApi {
   signOut(): Promise<void>;
   enrollTotp(): Promise<{ factorId: string; uri: string; secret: string }>;
   verifyTotp(factorId: string, code: string): Promise<void>;
+  fetchAuditPage?(entity: string, page: number): Promise<AuditLogRecord[]>;
   fetchDashboardBundle(): Promise<DashboardBundle>;
   fetchPolicyStatus(): Promise<ClientPolicyState | null>;
   createReleaseDraft(input: ReleaseDraftInput): Promise<void>;
@@ -208,6 +209,15 @@ export class SupabaseControlCenterApi implements ControlCenterApi {
       .maybeSingle();
     if (error) throw new Error(error.message);
     return (data as ClientPolicyState | null) ?? null;
+  }
+
+  async fetchAuditPage(entity: string, page: number): Promise<AuditLogRecord[]> {
+    let query = getSupabaseClient().from("admin_audit_log").select("*")
+      .order("occurred_at", { ascending: false }).order("id", { ascending: false });
+    if (entity !== "all") query = query.eq("entity", entity);
+    const { data, error } = await query.range(page * 100, page * 100 + 100);
+    if (error) throw new Error(error.message);
+    return (data ?? []) as AuditLogRecord[];
   }
 
   async fetchDashboardBundle(): Promise<DashboardBundle> {

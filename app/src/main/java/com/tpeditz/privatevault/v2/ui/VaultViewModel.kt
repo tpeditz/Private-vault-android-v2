@@ -91,6 +91,7 @@ class VaultViewModel(
     private val feedbackClient: SupabaseFeedbackClient = SupabaseFeedbackClient()
 ) : ViewModel() {
 
+    private val editorDrafts = EditorDraftStore()
     private val _uiState = MutableStateFlow(VaultUiState())
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
 
@@ -167,11 +168,13 @@ class VaultViewModel(
                             session.slotId == VaultSessionManager.REAL_SLOT &&
                             session.refreshedFromSessionId == lastActiveSessionId
                         if (lastActiveSessionId != session.sessionId) {
+                            editorDrafts.clear()
                             activeBulkJob?.cancel()
                             clearVolatileThumbnailCache()
                             loadItemsJob?.cancel()
                             _uiState.update { state ->
                                 state.copy(
+                                    currentSecondary = if (isSwitchingFromPriorSession && state.currentSecondary.isEditor()) SecondaryDestination.None else state.currentSecondary,
                                     notes = emptyList(),
                                     credentials = emptyList(),
                                     media = emptyList(),
@@ -219,6 +222,7 @@ class VaultViewModel(
                         refreshOtaOnForeground()
                     }
                     is VaultSessionManager.SessionState.Locked -> {
+                        editorDrafts.clear()
                         val wasUnlocked = lastActiveSessionId != null
                         lastActiveSessionId = null
                         backgroundAutoLockJob?.cancel()
@@ -377,6 +381,11 @@ class VaultViewModel(
             }
         }
         viewModelScope.launch {
+            preferencesRepository.localBackupDates.collect { (full, partial) ->
+                _uiState.update { it.copy(privacyMetrics = it.privacyMetrics.copy(lastFullLocalMs = full, lastPartialLocalMs = partial)) }
+            }
+        }
+        viewModelScope.launch {
             preferencesRepository.lastLocalBackupEpochMs.collect { epoch ->
                 _uiState.update {
                     it.copy(privacyMetrics = it.privacyMetrics.copy(lastLocalBackupEpochMs = epoch))
@@ -453,10 +462,25 @@ class VaultViewModel(
     // Navigation & Tabs
     // ============================================================================================
 
+    private fun SecondaryDestination.isEditor() = this is SecondaryDestination.NoteEditor ||
+        this is SecondaryDestination.PasswordEditor || this is SecondaryDestination.LinkEditor
+
+    internal fun currentEditor(route: SecondaryDestination): EditorDraft? {
+        val state = _uiState.value
+        val session = sessionManager.getActiveSession() ?: return null
+        if (!state.isUnlocked || state.currentSecondary != route || session.slotId != state.activeSlotId ||
+            session.sessionId != editorSessionId || session.isWiped) return null
+        return editorDrafts.open(session.sessionId, session.slotId, route, state)
+    }
+
+    private var editorSessionId: Long? = null
+
     fun navigateToTab(tab: PrimaryTab) {
+        editorDrafts.clear()
         _uiState.update {
             it.copy(
                 currentTab = tab,
+                searchQuery = if (it.currentTab == tab) it.searchQuery else "",
                 currentSecondary = SecondaryDestination.None,
                 selectionScope = SelectionScope.NONE,
                 selectedIds = emptySet(),
@@ -466,6 +490,8 @@ class VaultViewModel(
     }
 
     fun navigateToSecondary(destination: SecondaryDestination) {
+        if (destination != _uiState.value.currentSecondary) editorDrafts.clear()
+        editorSessionId = if (destination.isEditor()) sessionManager.getCurrentSessionId() else null
         _uiState.update {
             it.copy(
                 currentSecondary = destination,
@@ -484,6 +510,7 @@ class VaultViewModel(
         }
         val current = state.currentSecondary
         return if (current !is SecondaryDestination.None) {
+            editorDrafts.clear()
             _uiState.update { it.copy(currentSecondary = SecondaryDestination.None) }
             true
         } else {
@@ -1030,6 +1057,7 @@ class VaultViewModel(
             }
 
             val avgScore = if (passwordsList.isNotEmpty()) scoreSum / passwordsList.size else 0
+            val (fullDate, partialDate) = preferencesRepository.localBackupDates.first()
             val lastLocal = preferencesRepository.lastLocalBackupEpochMs.first()
             val real = realSessionId() == expectedSessionId
             val lastCloud = if (real) preferencesRepository.lastCloudBackupEpochMs.first() else 0L
@@ -1046,10 +1074,13 @@ class VaultViewModel(
 
             val hasCloudRecoveryKey = real && AutoCloudBackupKeyStore.hasRecoveryPassword(context)
             val metrics = PrivacyHealthMetrics(
-                totalItemsCount = items.size,
+                totalItemsCount = notes.count { !it.isTrashed } + credentials.count { !it.isTrashed } +
+                    media.count { !it.isTrashed } + documents.count { !it.isTrashed } +
+                    links.count { !it.isTrashed } + authenticators.count { !it.isTrashed },
                 averagePasswordScore = avgScore,
                 weakPasswordsCount = weakCount,
                 reusedPasswordsCount = reusedCount,
+                lastFullLocalMs = fullDate, lastPartialLocalMs = partialDate,
                 lastLocalBackupEpochMs = lastLocal,
                 lastCloudBackupEpochMs = lastCloud,
                 isAutoBackupEnabled = autoBackup,
@@ -1214,6 +1245,30 @@ class VaultViewModel(
     // Credentials CRUD & History
     // ============================================================================================
 
+    fun saveEditorItem(item: com.tpeditz.privatevault.v2.data.VaultItem, done: (String?) -> Unit) {
+        val sid = sessionManager.getCurrentSessionId() ?: return done("Unlock the vault to save.")
+        val now = System.currentTimeMillis()
+        val record = when (item) {
+            is CredentialRecord -> item.copy(updatedAtEpochMs = now)
+            is SecureLinkRecord -> item.copy(updatedAtEpochMs = now)
+            else -> return done("Unsupported item")
+        }
+        viewModelScope.launch {
+            try {
+                repository.saveItem(record, expectedSessionId = sid)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (sessionManager.getCurrentSessionId() == sid) done(VaultErrorMapper.mapVaultActionError(e))
+                return@launch
+            }
+            if (sessionManager.getCurrentSessionId() == sid) {
+                loadActiveVaultItems()
+                done(null)
+            }
+        }
+    }
+
     fun saveCredential(cred: CredentialRecord) {
         launchSessionPinnedMutation { expectedSessionId ->
             repository.saveItem(
@@ -1237,6 +1292,39 @@ class VaultViewModel(
                     cred.copy(isTrashed = true, updatedAtEpochMs = System.currentTimeMillis()),
                     expectedSessionId = expectedSessionId
                 )
+            }
+        }
+    }
+
+    fun restoreSelected(scope: SelectionScope, ids: Set<String>) {
+        val snapshot = _uiState.value
+        val sid = sessionManager.getCurrentSessionId() ?: return
+        val type = when (scope) {
+            SelectionScope.NOTES -> NoteRecord::class
+            SelectionScope.PASSWORDS -> CredentialRecord::class
+            else -> return
+        }
+        if (snapshot.selectionScope != SelectionScope.NONE &&
+            (snapshot.selectionScope != scope || snapshot.selectionSessionId != sid)) return
+        if (ids.isEmpty() || snapshot.bulkProgress != null) return
+        clearSelection()
+        viewModelScope.launch {
+            var restored = 0
+            try {
+                for (id in ids) {
+                    if (sessionManager.getCurrentSessionId() != sid) return@launch
+                    if (repository.restoreTrashedRecord(id, type, sid)) restored++
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (sessionManager.getCurrentSessionId() == sid)
+                    _uiState.update { it.copy(activeErrorMessage = VaultErrorMapper.mapVaultActionError(e)) }
+            } finally {
+                if (sessionManager.getCurrentSessionId() == sid) {
+                    loadActiveVaultItems()
+                    _uiState.update { it.copy(activeSnackbarMessage = "Restored $restored of ${ids.size}") }
+                }
             }
         }
     }
@@ -1330,8 +1418,25 @@ class VaultViewModel(
         }
     }
 
+    fun moveToAlbum(ids: Set<String>, albumId: String) {
+        val state = _uiState.value
+        if (state.selectionScope != SelectionScope.PHOTOS_VIDEOS ||
+            state.selectionSessionId != sessionManager.getCurrentSessionId() ||
+            (albumId.isNotEmpty() && state.albums.none { it.id == albumId })) return
+        val targets = state.media.filter { it.id in ids && it.id in state.selectedIds }
+        clearSelection()
+        launchSessionPinnedMutation { expectedSessionId ->
+            for (media in targets) {
+                repository.saveItem(media.copy(albumId = albumId, updatedAtEpochMs = System.currentTimeMillis()), expectedSessionId)
+            }
+        }
+    }
+
     fun deleteAlbum(albumId: String) {
         launchSessionPinnedMutation { expectedSessionId ->
+            for (media in _uiState.value.media.filter { it.albumId == albumId }) {
+                repository.saveItem(media.copy(albumId = "", updatedAtEpochMs = System.currentTimeMillis()), expectedSessionId)
+            }
             repository.deleteItem(albumId, expectedSessionId = expectedSessionId)
         }
     }
@@ -2814,7 +2919,7 @@ class VaultViewModel(
                     }
                 }
                 exportCompleted = true
-                runCatching { preferencesRepository.recordLocalBackup() }
+                runCatching { preferencesRepository.recordLocalBackup(scope = scope) }
                 withContext(Dispatchers.Main) {
                     if (activeBackupOpId == opId) {
                         _uiState.update {
@@ -3677,6 +3782,7 @@ class VaultViewModel(
     }
 
     override fun onCleared() {
+        editorDrafts.clear()
         super.onCleared()
         backgroundAutoLockJob?.cancel()
         clearVolatileThumbnailCache()

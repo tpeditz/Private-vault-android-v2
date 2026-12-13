@@ -225,7 +225,7 @@ class PrivacyAndSecurityUiAndroidTest {
                 PasswordEditorScreen(
                     credentialId = cred.id,
                     uiState = VaultUiState(credentials = listOf(cred)),
-                    onSaveCredential = {},
+                    onSaveCredential = { _, done -> done(null) },
                     onDeleteCredential = {},
                     onRestorePassword = { _, _ -> },
                     onCopyPassword = { _, _ -> },

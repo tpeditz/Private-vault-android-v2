@@ -20,26 +20,30 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.tpeditz.privatevault.v2.ui.components.VaultSearch
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.OpenInBrowser
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RestoreFromTrash
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.UploadFile
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestoreFromTrash
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -47,7 +51,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -65,8 +68,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import com.tpeditz.privatevault.v2.ui.LoginDraft
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontFamily
@@ -107,6 +113,7 @@ fun PasswordsScreen(
     onCopyPassword: (String, String) -> Unit,
     onSearchChange: (String) -> Unit,
     onPickCsvFile: () -> Unit,
+    onRestoreSelected: (Set<String>) -> Unit = {},
     onEnterSelectionMode: (SelectionScope, String?) -> Unit = { _, _ -> },
     onToggleSelection: (SelectionScope, String) -> Unit = { _, _ -> },
     onSelectAll: (SelectionScope, List<String>) -> Unit = { _, _ -> },
@@ -115,7 +122,7 @@ fun PasswordsScreen(
     onDeleteSelected: (SelectionScope, List<String>, Boolean) -> Unit = { _, _, _ -> },
     onCancelBulkOperation: () -> Unit = {}
 ) {
-    var selectedFilter by remember { mutableStateOf("All") }
+    var selectedFilter by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("All") }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
@@ -145,51 +152,67 @@ fun PasswordsScreen(
     val isSelectionActive = uiState.selectionScope == SelectionScope.PASSWORDS
     val visibleCredentialIds = remember(filteredCredentials) { filteredCredentials.map { it.id } }
 
+    val selectedVisible = remember(uiState.selectedIds, visibleCredentialIds) {
+        uiState.selectedIds.intersect(visibleCredentialIds.toSet())
+    }
     androidx.compose.runtime.LaunchedEffect(isSelectionActive, visibleCredentialIds) {
         if (isSelectionActive) {
             onNarrowSelection(SelectionScope.PASSWORDS, visibleCredentialIds.toSet())
         }
     }
 
-    androidx.compose.runtime.LaunchedEffect(selectedFilter, selectedFolderId) {
+    androidx.compose.runtime.LaunchedEffect(selectedFilter, selectedFolderId, uiState.searchQuery) {
         showBulkDeleteConfirm = false
-        if (isSelectionActive) {
-            onClearSelection()
-        }
     }
 
     Scaffold(
         topBar = {
-            TopAppBar(
+            if (isSelectionActive) {
+                val visibleIds = visibleCredentialIds
+                VaultSelectionBar(
+                    selectedCount = selectedVisible.size,
+                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
+                    onToggleSelectAll = { onSelectAll(SelectionScope.PASSWORDS, visibleIds) },
+                    onDeleteSelected = { showBulkDeleteConfirm = true },
+                    onClearSelection = onClearSelection,
+                    onRestore = if (selectedFilter == "Trash") ({
+                        onRestoreSelected(selectedVisible)
+                    }) else null
+                )
+            } else TopAppBar(
                 title = {
-                    Text("Passwords", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
+                    Text("Logins", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleLarge)
                 },
                 actions = {
                     if (!isSelectionActive && filteredCredentials.isNotEmpty()) {
-                        TextButton(onClick = { onEnterSelectionMode(SelectionScope.PASSWORDS, null) }) {
-                            Text("Select")
+                        IconButton(onClick = { onEnterSelectionMode(SelectionScope.PASSWORDS, null) }) {
+                            Icon(Icons.Rounded.SelectAll, "Select")
                         }
                     }
-                    IconButton(onClick = { onNavigateToSecondary(SecondaryDestination.Tools) }) {
-                        Icon(Icons.Default.Security, contentDescription = "Password Tools", tint = MaterialTheme.colorScheme.primary)
+                    Box {
+                        IconButton(onClick = { showMenu = true }) { Icon(Icons.Rounded.MoreVert, "More options") }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(text = { Text("Password tools") },
+                                leadingIcon = { Icon(Icons.Rounded.Security, null) },
+                                onClick = { showMenu = false; onNavigateToSecondary(SecondaryDestination.Tools) })
+                            DropdownMenuItem(text = { Text("Authenticator") },
+                                leadingIcon = { Icon(Icons.Rounded.Timer, null) },
+                                onClick = { showMenu = false; onNavigateToSecondary(SecondaryDestination.Authenticator) })
+                            DropdownMenuItem(text = { Text("Import CSV") },
+                                leadingIcon = { Icon(Icons.Rounded.UploadFile, null) },
+                                onClick = { showMenu = false; onPickCsvFile() })
+                        }
                     }
-                    IconButton(onClick = onPickCsvFile) {
-                        Icon(Icons.Default.UploadFile, contentDescription = "Import CSV", tint = MaterialTheme.colorScheme.onSurface)
+                    if (selectedFilter != "Trash") {
+                        androidx.compose.material3.FilledIconButton(
+                            onClick = { onNavigateToSecondary(SecondaryDestination.PasswordEditor()) }
+                        ) { Icon(Icons.Rounded.Add, "New Password") }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = { onNavigateToSecondary(SecondaryDestination.PasswordEditor()) },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "New Password")
-            }
         }
     ) { innerPadding ->
         Column(
@@ -199,24 +222,7 @@ fun PasswordsScreen(
                 .background(MaterialTheme.colorScheme.background)
         ) {
             // Search Input
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search services, usernames...") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotBlank()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
-            )
+            VaultSearch(uiState.searchQuery, "Search logins", onSearchChange)
 
             // Filter Chips
             LazyRow(
@@ -227,7 +233,11 @@ fun PasswordsScreen(
                 items(filters) { f ->
                     FilterChip(
                         selected = selectedFilter == f,
-                        onClick = { selectedFilter = f },
+                        onClick = {
+                            if (isSelectionActive) onClearSelection()
+                            selectedFilter = f
+                            selectedFolderId = null
+                        },
                         label = { Text(f) }
                     )
                 }
@@ -237,11 +247,12 @@ fun PasswordsScreen(
                     FilterChip(
                         selected = selectedFolderId == folder.id,
                         onClick = {
+                            if (isSelectionActive) onClearSelection()
                             selectedFolderId = if (selectedFolderId == folder.id) null else folder.id
                         },
                         label = { Text(folder.name) },
                         leadingIcon = {
-                            Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     )
                 }
@@ -251,16 +262,7 @@ fun PasswordsScreen(
                 BulkProgressBanner(progress = progress, onCancel = onCancelBulkOperation)
             }
 
-            if (isSelectionActive) {
-                val visibleIds = filteredCredentials.map { it.id }
-                VaultSelectionBar(
-                    selectedCount = uiState.selectedIds.size,
-                    allSelected = visibleIds.isNotEmpty() && uiState.selectedIds.containsAll(visibleIds),
-                    onToggleSelectAll = { onSelectAll(SelectionScope.PASSWORDS, visibleIds) },
-                    onDeleteSelected = { showBulkDeleteConfirm = true },
-                    onClearSelection = onClearSelection
-                )
-            }
+
 
             if (filteredCredentials.isEmpty()) {
                 Box(
@@ -271,14 +273,14 @@ fun PasswordsScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Default.Key,
+                            imageVector = Icons.Rounded.Key,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.size(48.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = if (uiState.searchQuery.isNotBlank()) "No credentials match your search" else "No passwords saved yet. Tap + to add one.",
+                            text = if (uiState.searchQuery.isNotBlank()) "No credentials match your search" else emptyFilterText(selectedFilter, selectedFolderId, "passwords"),
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -287,7 +289,7 @@ fun PasswordsScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(filteredCredentials, key = { it.id }) { cred ->
@@ -299,6 +301,8 @@ fun PasswordsScreen(
                             onClick = {
                                 if (isSelectionActive) {
                                     onToggleSelection(SelectionScope.PASSWORDS, cred.id)
+                                } else if (cred.isTrashed) {
+                                    onEnterSelectionMode(SelectionScope.PASSWORDS, cred.id)
                                 } else {
                                     onNavigateToSecondary(SecondaryDestination.PasswordEditor(cred.id))
                                 }
@@ -310,6 +314,7 @@ fun PasswordsScreen(
                                     onToggleSelection(SelectionScope.PASSWORDS, cred.id)
                                 }
                             },
+                            onRestore = { onRestoreCredential(cred.id) },
                             onCopyPassword = { onCopyPassword(cred.serviceName, cred.password) }
                         )
                     }
@@ -318,14 +323,14 @@ fun PasswordsScreen(
         }
     }
 
-    if (showBulkDeleteConfirm && isSelectionActive && uiState.selectedIds.isNotEmpty()) {
+    if (showBulkDeleteConfirm && isSelectionActive && selectedVisible.isNotEmpty()) {
         val permanent = selectedFilter == "Trash"
         BulkDeleteConfirmDialog(
-            count = uiState.selectedIds.size,
+            count = selectedVisible.size,
             movesToTrash = !permanent,
             onConfirm = {
                 showBulkDeleteConfirm = false
-                onDeleteSelected(SelectionScope.PASSWORDS, uiState.selectedIds.toList(), permanent)
+                onDeleteSelected(SelectionScope.PASSWORDS, selectedVisible.toList(), permanent)
             },
             onDismiss = { showBulkDeleteConfirm = false }
         )
@@ -340,20 +345,25 @@ fun CredentialCardItem(
     isSelected: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
+    onRestore: () -> Unit = {},
     onCopyPassword: () -> Unit
 ) {
-    var isRevealed by remember { mutableStateOf(false) }
+    var isRevealed by remember(credential.id, isSelectionMode, credential.isTrashed) { mutableStateOf(false) }
 
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (isSelectionMode) Modifier.semantics { selected = isSelected } else Modifier)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             ),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.outlinedCardColors(
-            containerColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else MaterialTheme.colorScheme.surface
+            containerColor = androidx.compose.animation.animateColorAsState(
+                if (isSelected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                label = "Selection tint"
+            ).value
         )
     ) {
         Row(
@@ -363,30 +373,30 @@ fun CredentialCardItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (isSelectionMode) {
-                Checkbox(
-                    checked = isSelected,
-                    onCheckedChange = { onClick() }
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-            }
-            // Neutral Avatar placeholder based on first letter of service
-            val initial = credential.serviceName.firstOrNull()?.uppercase() ?: "K"
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = initial,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
+                Box(modifier = Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    Checkbox(checked = isSelected, onCheckedChange = null)
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+            } else {
+                // Neutral Avatar placeholder based on first letter of service
+                val initial = credential.serviceName.firstOrNull()?.uppercase() ?: "K"
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
 
-            Spacer(modifier = Modifier.width(14.dp))
+                Spacer(modifier = Modifier.width(14.dp))
+            }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -411,26 +421,29 @@ fun CredentialCardItem(
                     text = if (isRevealed) credential.password else "••••••••••••",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = JetBrainsMono,
-                    color = MaterialTheme.colorScheme.outline
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            // Quick actions
-            IconButton(onClick = { isRevealed = !isRevealed }, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    contentDescription = if (isRevealed) "Hide password" else "Reveal password",
-                    modifier = Modifier.size(18.dp)
-                )
-            }
+            if (!isSelectionMode && credential.isTrashed) {
+                TextButton(onClick = onRestore) { Text("Restore") }
+            } else if (!isSelectionMode) {
+                IconButton(onClick = { isRevealed = !isRevealed }, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = if (isRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (isRevealed) "Hide password" else "Reveal password",
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
 
-            IconButton(onClick = onCopyPassword, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = Icons.Default.ContentCopy,
-                    contentDescription = "Copy password",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.primary
-                )
+                IconButton(onClick = onCopyPassword, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        imageVector = Icons.Rounded.ContentCopy,
+                        contentDescription = "Copy password",
+                        modifier = Modifier.size(24.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }
@@ -438,70 +451,110 @@ fun CredentialCardItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PasswordEditorScreen(
+internal fun PasswordEditorScreen(
     credentialId: String?,
     uiState: VaultUiState,
-    onSaveCredential: (CredentialRecord) -> Unit,
+    onSaveCredential: (CredentialRecord, (String?) -> Unit) -> Unit,
     onDeleteCredential: (String) -> Unit,
     onRestorePassword: (String, PasswordHistoryEntry) -> Unit,
     onCopyPassword: (String, String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    retained: LoginDraft? = null
 ) {
-    val existing = remember(credentialId) { uiState.credentials.find { it.id == credentialId } }
-
-    var serviceName by remember { mutableStateOf(existing?.serviceName.orEmpty()) }
-    var accountLabel by remember { mutableStateOf(existing?.accountLabel.orEmpty()) }
-    var username by remember { mutableStateOf(existing?.username.orEmpty()) }
-    var password by remember { mutableStateOf(existing?.password.orEmpty()) }
-    var websiteUrl by remember { mutableStateOf(existing?.websiteUrl.orEmpty()) }
-    var notes by remember { mutableStateOf(existing?.notes.orEmpty()) }
-    var isFavorite by remember { mutableStateOf(existing?.isFavorite ?: false) }
-    var isPinned by remember { mutableStateOf(existing?.isPinned ?: false) }
-    var isPasswordVisible by remember { mutableStateOf(false) }
-
-    val customFields = remember {
-        mutableStateListOf<CustomCredentialField>().apply {
-            if (existing != null) addAll(existing.customFields)
+    val draft = retained ?: remember(credentialId) { LoginDraft(uiState.credentials.find { it.id == credentialId }) }
+    androidx.compose.runtime.LaunchedEffect(draft, draft.saved.value) {
+        if (draft.saved.value) onBack()
+    }
+    val existing = draft.original
+    var serviceName by draft.serviceName
+    var accountLabel by draft.accountLabel
+    var username by draft.username
+    var password by draft.password
+    var websiteUrl by draft.websiteUrl
+    var notes by draft.notes
+    var isFavorite by draft.isFavorite
+    var isPinned by draft.isPinned
+    var archived by draft.archived
+    var folderId by draft.folderId
+    var isPasswordVisible by remember(draft) { mutableStateOf(false) }
+    var showHistoryDialog by remember(draft) { mutableStateOf(false) }
+    var saving by draft.saving
+    var error by draft.error
+    error?.let { message ->
+        androidx.compose.material3.AlertDialog(onDismissRequest = { error = null },
+            title = { Text("Couldn’t save") }, text = { Text(message) },
+            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } })
+    }
+    val folders = uiState.folders.filter { it.scope.name == "CREDENTIALS" }
+    val dirty = serviceName != existing?.serviceName.orEmpty() || username != existing?.username.orEmpty() ||
+        accountLabel != existing?.accountLabel.orEmpty() || password != existing?.password.orEmpty() ||
+        websiteUrl != existing?.websiteUrl.orEmpty() || notes != existing?.notes.orEmpty() ||
+        isFavorite != (existing?.isFavorite ?: false) || isPinned != (existing?.isPinned ?: false) ||
+        archived != (existing?.isArchived ?: false) ||
+        folderId != (existing?.folderId ?: com.tpeditz.privatevault.v2.data.VaultFolder.DEFAULT_CREDENTIAL_FOLDER_ID)
+    var warning by remember { mutableStateOf("") }
+    fun save(allowEmpty: Boolean = false) {
+        if (saving) return
+        if (serviceName.isBlank()) { error = "Enter a service name."; return }
+        if (password.isEmpty() && !allowEmpty) { warning = "empty"; return }
+        val base = existing ?: CredentialRecord(serviceName = serviceName, username = username, password = password)
+        saving = true
+        onSaveCredential(base.copy(serviceName = serviceName, accountLabel = accountLabel, username = username,
+            password = password, websiteUrl = websiteUrl, notes = notes, isFavorite = isFavorite,
+            isPinned = isPinned, isArchived = archived, folderId = folderId,
+            folderName = folders.find { it.id == folderId }?.name ?: base.folderName,
+            customFields = base.customFields), draft::complete)
+    }
+    fun generate() {
+        val generated = PasswordGeneratorEngine.generate()
+        if (generated is PasswordGeneratorEngine.GenerationResult.Success) {
+            password = generated.password
+            isPasswordVisible = false
         }
     }
-
-    var showHistoryDialog by remember { mutableStateOf(false) }
-
+    val dismiss = { warning = "" }
+    when (warning) {
+        "empty" -> ConfirmAction("Save without a password?", "This entry will have no password.", "Save", dismiss) { save(true) }
+        "replace" -> ConfirmAction("Generate a new password?", "This replaces the password in your draft.", "Generate", dismiss) { generate() }
+        "delete" -> ConfirmAction("Move to Trash?", "You can restore this login from Trash.", "Move to Trash", dismiss) {
+            existing?.let { onDeleteCredential(it.id); onBack() }
+        }
+    }
+    val requestBack = EditorGuard(dirty, saving, onBack) { save() }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(if (credentialId == null) "New Credential" else "Edit Credential") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    IconButton(onClick = requestBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
                     if (existing != null && existing.passwordHistory.isNotEmpty()) {
                         IconButton(onClick = { showHistoryDialog = true }) {
-                            Icon(Icons.Default.History, contentDescription = "Password History")
+                            Icon(Icons.Rounded.History, contentDescription = "Password History")
                         }
                     }
                     IconButton(onClick = { isPinned = !isPinned }) {
                         Icon(
-                            Icons.Default.PushPin,
+                            Icons.Rounded.PushPin,
                             contentDescription = "Pin",
                             tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                         )
                     }
                     IconButton(onClick = { isFavorite = !isFavorite }) {
                         Icon(
-                            if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = "Favorite",
                             tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline
                         )
                     }
                     if (existing != null) {
                         IconButton(onClick = {
-                            onDeleteCredential(existing.id)
-                            onBack()
+                            warning = "delete"
                         }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Rounded.Delete, contentDescription = "Move login to Trash", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -546,26 +599,25 @@ fun PasswordEditorScreen(
                         Row {
                             IconButton(onClick = { isPasswordVisible = !isPasswordVisible }) {
                                 Icon(
-                                    imageVector = if (isPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = null
+                                    imageVector = if (isPasswordVisible) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (isPasswordVisible) "Mask entry" else "Reveal entry"
                                 )
                             }
                             IconButton(
                                 onClick = {
-                                    val gen = PasswordGeneratorEngine.generate()
-                                    if (gen is PasswordGeneratorEngine.GenerationResult.Success) {
-                                        password = gen.password
-                                        isPasswordVisible = true
-                                    }
+                                    if (password.isEmpty()) generate() else warning = "replace"
                                 }
                             ) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Generate")
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Generate")
                             }
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                TextButton(enabled = password.isNotEmpty(), onClick = { onCopyPassword(serviceName, password) }) {
+                    Text("Copy password")
+                }
                 if (password.isNotBlank()) {
                     val strength = OfflinePasswordStrengthEstimator.evaluate(password)
                     Spacer(modifier = Modifier.height(4.dp))
@@ -602,29 +654,22 @@ fun PasswordEditorScreen(
             }
 
             item {
+                FilterChip(selected = archived, onClick = { archived = !archived },
+                    label = { Text(if (archived) "Archived" else "Archive") })
+                if (folders.size > 1) {
+                    Text("Folder")
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(folders) { folder ->
+                            FilterChip(selected = folderId == folder.id, onClick = { folderId = folder.id },
+                                label = { Text(folder.name) })
+                        }
+                    }
+                }
+            }
+            item {
                 Spacer(modifier = Modifier.height(10.dp))
                 Button(
-                    onClick = {
-                        if (serviceName.isNotBlank()) {
-                            val record = (existing ?: CredentialRecord(
-                                serviceName = serviceName,
-                                username = username,
-                                password = password
-                            )).copy(
-                                serviceName = serviceName,
-                                accountLabel = accountLabel,
-                                username = username,
-                                password = password,
-                                websiteUrl = websiteUrl,
-                                notes = notes,
-                                isFavorite = isFavorite,
-                                isPinned = isPinned,
-                                customFields = customFields.toList()
-                            )
-                            onSaveCredential(record)
-                            onBack()
-                        }
-                    },
+                    onClick = { save() },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Save Credential")
@@ -660,23 +705,24 @@ fun PasswordEditorScreen(
                                     fontFamily = JetBrainsMono,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                Text(dateStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                                Text(dateStr, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { revealedHistoryIds[hist.id] = !isRevealed }) {
                                 Icon(
-                                    if (isRevealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    if (isRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                     contentDescription = if (isRevealed) "Hide password" else "Show password"
                                 )
                             }
                             IconButton(onClick = { onCopyPassword(existing.serviceName, hist.password) }) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy")
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy")
                             }
                             IconButton(onClick = {
                                 password = hist.password
+                                isPasswordVisible = false
                                 revealedHistoryIds.clear()
                                 showHistoryDialog = false
                             }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Restore")
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Use this password, then save")
                             }
                         }
                     }

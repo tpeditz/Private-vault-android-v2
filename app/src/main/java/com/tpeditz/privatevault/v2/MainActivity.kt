@@ -27,17 +27,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -447,22 +450,32 @@ class MainActivity : FragmentActivity() {
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
                             if (uiState.isUnlocked && uiState.currentSecondary is SecondaryDestination.None) {
-                                NavigationBar {
+                                val scheme = MaterialTheme.colorScheme
+                                NavigationBar(containerColor = scheme.surface, tonalElevation = 0.dp) {
                                     PrimaryTab.values().forEach { tab ->
+                                        val active = uiState.currentTab == tab
                                         val icon = when (tab) {
-                                            PrimaryTab.HOME -> Icons.Default.Home
-                                            PrimaryTab.NOTES -> Icons.Default.Description
-                                            PrimaryTab.PASSWORDS -> Icons.Default.Key
-                                            PrimaryTab.MEDIA -> Icons.Default.PhotoLibrary
-                                            PrimaryTab.SETTINGS -> Icons.Default.Settings
+                                            PrimaryTab.HOME -> if (active) Icons.Rounded.Home else Icons.Outlined.Home
+                                            PrimaryTab.NOTES -> if (active) Icons.Rounded.Description else Icons.Outlined.Description
+                                            PrimaryTab.PASSWORDS -> if (active) Icons.Rounded.Key else Icons.Outlined.Key
+                                            PrimaryTab.MEDIA -> if (active) Icons.Rounded.PhotoLibrary else Icons.Outlined.PhotoLibrary
+                                            PrimaryTab.SETTINGS -> if (active) Icons.Rounded.Settings else Icons.Outlined.Settings
                                         }
                                         NavigationBarItem(
-                                            selected = uiState.currentTab == tab,
+                                            selected = active,
+                                            colors = NavigationBarItemDefaults.colors(
+                                                indicatorColor = scheme.primaryContainer,
+                                                selectedIconColor = scheme.onPrimaryContainer,
+                                                selectedTextColor = scheme.primary,
+                                                unselectedIconColor = scheme.onSurfaceVariant,
+                                                unselectedTextColor = scheme.onSurfaceVariant
+                                            ),
                                             onClick = { viewModel.navigateToTab(tab) },
-                                            icon = { Icon(icon, contentDescription = tab.label) },
+                                            icon = { Icon(icon, contentDescription = null, modifier = Modifier.size(24.dp)) },
                                             label = {
                                                 Text(
                                                     text = tab.label,
+                                                    style = MaterialTheme.typography.labelSmall,
                                                     maxLines = 1,
                                                     softWrap = false,
                                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -485,6 +498,7 @@ class MainActivity : FragmentActivity() {
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
                         ) {
                             if (!uiState.isVaultInitialized) {
                                 SetupVaultScreen(
@@ -579,41 +593,53 @@ class MainActivity : FragmentActivity() {
                                 when (val sec = uiState.currentSecondary) {
                                     is SecondaryDestination.NoteEditor -> {
                                         val editorDest = sec
-                                        NoteEditorScreen(
-                                            noteId = editorDest.noteId,
-                                            uiState = uiState,
-                                            onSaveNote = { record, onComplete ->
-                                                viewModel.saveNote(record) { success, errorMsg ->
-                                                    val stillUnlockedHere = viewModel.uiState.value.isUnlocked &&
-                                                        viewModel.uiState.value.currentSecondary == editorDest
-                                                    onComplete(success && stillUnlockedHere, errorMsg)
-                                                    if (success && stillUnlockedHere) {
-                                                        scope.launch {
-                                                            snackbarHostState.showSnackbar("Note saved successfully")
+                                        val draft = viewModel.currentEditor(sec) as? com.tpeditz.privatevault.v2.ui.NoteDraft
+                                        if (draft != null) androidx.compose.runtime.CompositionLocalProvider(
+                                            androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null
+                                        ) {
+                                            NoteEditorScreen(
+                                                retained = draft,
+                                                noteId = editorDest.noteId,
+                                                uiState = uiState,
+                                                onSaveNote = { record, onComplete ->
+                                                    viewModel.saveNote(record) { success, errorMsg ->
+                                                        val stillUnlockedHere = viewModel.uiState.value.isUnlocked &&
+                                                            viewModel.uiState.value.currentSecondary == editorDest
+                                                        onComplete(success && stillUnlockedHere, errorMsg)
+                                                        if (success && stillUnlockedHere) {
+                                                            scope.launch {
+                                                                snackbarHostState.showSnackbar("Note saved successfully")
+                                                            }
                                                         }
                                                     }
+                                                },
+                                                onDeleteNote = { viewModel.deleteNote(it) },
+                                                onBack = {
+                                                    if (viewModel.uiState.value.isUnlocked &&
+                                                        viewModel.uiState.value.currentSecondary == editorDest
+                                                    ) {
+                                                        viewModel.navigateBack()
+                                                    }
                                                 }
-                                            },
-                                            onDeleteNote = { viewModel.deleteNote(it) },
-                                            onBack = {
-                                                if (viewModel.uiState.value.isUnlocked &&
-                                                    viewModel.uiState.value.currentSecondary == editorDest
-                                                ) {
-                                                    viewModel.navigateBack()
-                                                }
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                     is SecondaryDestination.PasswordEditor -> {
-                                        PasswordEditorScreen(
-                                            credentialId = sec.credentialId,
-                                            uiState = uiState,
-                                            onSaveCredential = { viewModel.saveCredential(it) },
-                                            onDeleteCredential = { viewModel.deleteCredential(it) },
-                                            onRestorePassword = { cid, hist -> viewModel.restorePreviousPassword(cid, hist) },
-                                            onCopyPassword = { l, p -> viewModel.copySensitivePassword(l, p) },
-                                            onBack = { viewModel.navigateBack() }
-                                        )
+                                        val draft = viewModel.currentEditor(sec) as? com.tpeditz.privatevault.v2.ui.LoginDraft
+                                        if (draft != null) androidx.compose.runtime.CompositionLocalProvider(
+                                            androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null
+                                        ) {
+                                            PasswordEditorScreen(
+                                                retained = draft,
+                                                credentialId = sec.credentialId,
+                                                uiState = uiState,
+                                                onSaveCredential = { record, done -> viewModel.saveEditorItem(record, done) },
+                                                onDeleteCredential = { viewModel.deleteCredential(it) },
+                                                onRestorePassword = { cid, hist -> viewModel.restorePreviousPassword(cid, hist) },
+                                                onCopyPassword = { l, p -> viewModel.copySensitivePassword(l, p) },
+                                                onBack = { viewModel.navigateBack() }
+                                            )
+                                        }
                                     }
                                     is SecondaryDestination.MediaViewer -> {
                                         MediaViewerScreen(
@@ -634,12 +660,18 @@ class MainActivity : FragmentActivity() {
                                         )
                                     }
                                     is SecondaryDestination.LinkEditor -> {
-                                        LinkEditorScreen(
-                                            linkId = sec.linkId,
-                                            uiState = uiState,
-                                            onSaveLink = { viewModel.saveLink(it) },
-                                            onBack = { viewModel.navigateBack() }
-                                        )
+                                        val draft = viewModel.currentEditor(sec) as? com.tpeditz.privatevault.v2.ui.LinkDraft
+                                        if (draft != null) androidx.compose.runtime.CompositionLocalProvider(
+                                            androidx.compose.runtime.saveable.LocalSaveableStateRegistry provides null
+                                        ) {
+                                            LinkEditorScreen(
+                                                retained = draft,
+                                                linkId = sec.linkId,
+                                                uiState = uiState,
+                                                onSaveLink = { record, done -> viewModel.saveEditorItem(record, done) },
+                                                onBack = { viewModel.navigateBack() }
+                                            )
+                                        }
                                     }
                                     is SecondaryDestination.PrivacyDashboard -> {
                                         PrivacyDashboardScreen(
@@ -979,7 +1011,8 @@ class MainActivity : FragmentActivity() {
                                                 onNavigateToSecondary = { viewModel.navigateToSecondary(it) },
                                                 onSaveNote = { viewModel.saveNote(it) },
                                                 onDeleteNote = { id, p -> viewModel.deleteNote(id, p) },
-                                                onRestoreNote = { viewModel.restoreNoteFromTrash(it) },
+                                                onRestoreNote = { viewModel.restoreSelected(SelectionScope.NOTES, setOf(it)) },
+                                                onRestoreSelected = { viewModel.restoreSelected(SelectionScope.NOTES, it) },
                                                 onToggleChecklist = { nid, eid -> viewModel.toggleChecklistItem(nid, eid) },
                                                 onSearchChange = { viewModel.setSearchQuery(it) },
                                                 onEnterSelectionMode = { s, id -> viewModel.enterSelectionMode(s, id) },
@@ -999,7 +1032,8 @@ class MainActivity : FragmentActivity() {
                                                 onNavigateToSecondary = { viewModel.navigateToSecondary(it) },
                                                 onSaveCredential = { viewModel.saveCredential(it) },
                                                 onDeleteCredential = { id, p -> viewModel.deleteCredential(id, p) },
-                                                onRestoreCredential = { viewModel.restoreCredentialFromTrash(it) },
+                                                onRestoreCredential = { viewModel.restoreSelected(SelectionScope.PASSWORDS, setOf(it)) },
+                                                onRestoreSelected = { viewModel.restoreSelected(SelectionScope.PASSWORDS, it) },
                                                 onCopyPassword = { l, p -> viewModel.copySensitivePassword(l, p) },
                                                 onSearchChange = { viewModel.setSearchQuery(it) },
                                                 onPickCsvFile = { viewModel.grantFilePickerImmunity(); pickCsvLauncher.launch(arrayOf("*/*")) },
@@ -1031,6 +1065,7 @@ class MainActivity : FragmentActivity() {
                                                 onDeleteMedia = { viewModel.deleteMedia(it) },
                                                 onDeleteDocument = { viewModel.deleteDocument(it) },
                                                 onDeleteLink = { viewModel.deleteLink(it) },
+                                                onMoveToAlbum = viewModel::moveToAlbum,
                                                 onCreateAlbum = { viewModel.createAlbum(it) },
                                                 onDeleteAlbum = { viewModel.deleteAlbum(it) },
                                                 onLoadThumbnail = { media -> viewModel.loadDecryptedThumbnailBytes(media) },

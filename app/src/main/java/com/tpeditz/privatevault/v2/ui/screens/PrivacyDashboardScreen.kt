@@ -194,11 +194,9 @@ fun PrivacyDashboardScreen(
                     shape = RoundedCornerShape(16.dp)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        val localDateStr = if (uiState.privacyMetrics.lastLocalBackupEpochMs > 0) {
-                            SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()).format(Date(uiState.privacyMetrics.lastLocalBackupEpochMs))
-                        } else {
-                            "Never created"
-                        }
+                        fun localDate(ms: Long) = if (ms > 0L)
+                            SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()).format(Date(ms))
+                        else "No confirmed date"
                         val cloudDateStr = if (uiState.privacyMetrics.lastCloudBackupEpochMs > 0) {
                             SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()).format(Date(uiState.privacyMetrics.lastCloudBackupEpochMs))
                         } else {
@@ -206,9 +204,15 @@ fun PrivacyDashboardScreen(
                         }
 
                         StatusRow(
-                            title = "Local Encrypted Backup",
-                            subtitle = localDateStr,
-                            isGood = uiState.privacyMetrics.lastLocalBackupEpochMs > 0
+                            title = "Full local backup",
+                            subtitle = localDate(uiState.privacyMetrics.lastFullLocalMs),
+                            isGood = uiState.privacyMetrics.lastFullLocalMs > 0
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        StatusRow(
+                            title = "Partial local backup",
+                            subtitle = localDate(uiState.privacyMetrics.lastPartialLocalMs),
+                            isGood = uiState.privacyMetrics.lastPartialLocalMs > 0
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         StatusRow(

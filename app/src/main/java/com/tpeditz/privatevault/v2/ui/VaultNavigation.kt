@@ -3,7 +3,7 @@ package com.tpeditz.privatevault.v2.ui
 enum class PrimaryTab(val label: String) {
     HOME("Home"),
     NOTES("Notes"),
-    PASSWORDS("Passwords"),
+    PASSWORDS("Logins"),
     MEDIA("Media"),
     SETTINGS("Settings")
 }

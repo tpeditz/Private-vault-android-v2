@@ -371,7 +371,7 @@ export const App: React.FC<AppProps> = ({ api = defaultControlCenterApi }) => {
                   }}
                 />
               )}
-              {tab === "audit" && <AuditLogView logs={bundle.auditLog} />}
+              {tab === "audit" && <AuditLogView logs={bundle.auditLog} api={api} />}
             </>
           )}
         </main>

@@ -59,6 +59,8 @@ class AppPreferencesRepository(private val context: Context) : UnlockLockoutStor
         val KEY_AUTO_CLOUD_BACKUP = booleanPreferencesKey("auto_cloud_backup")
         val KEY_CLOUD_BACKUP_FREQ = stringPreferencesKey("cloud_backup_frequency")
         val KEY_CLOUD_BACKUP_WIFI = booleanPreferencesKey("cloud_backup_wifi_only")
+        val KEY_LAST_FULL = longPreferencesKey("last_full_local_ms")
+        val KEY_LAST_PARTIAL = longPreferencesKey("last_partial_local_ms")
         val KEY_LAST_LOCAL_BACKUP = longPreferencesKey("last_local_backup_epoch_ms")
         val KEY_LAST_CLOUD_BACKUP = longPreferencesKey("last_cloud_backup_epoch_ms")
         val KEY_CONNECTED_GOOGLE_ACCOUNT = stringPreferencesKey("connected_google_account")
@@ -126,6 +128,10 @@ class AppPreferencesRepository(private val context: Context) : UnlockLockoutStor
 
     val cloudBackupWifiOnly: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[KEY_CLOUD_BACKUP_WIFI] ?: true
+    }
+
+    val localBackupDates = context.dataStore.data.map { prefs ->
+        (prefs[KEY_LAST_FULL] ?: 0L) to (prefs[KEY_LAST_PARTIAL] ?: 0L)
     }
 
     val lastLocalBackupEpochMs: Flow<Long> = context.dataStore.data.map { prefs ->
@@ -227,8 +233,11 @@ class AppPreferencesRepository(private val context: Context) : UnlockLockoutStor
         context.dataStore.edit { it[KEY_CLOUD_BACKUP_WIFI] = wifiOnly }
     }
 
-    suspend fun recordLocalBackup(timestamp: Long = System.currentTimeMillis()) {
-        context.dataStore.edit { it[KEY_LAST_LOCAL_BACKUP] = timestamp }
+    suspend fun recordLocalBackup(timestamp: Long = System.currentTimeMillis(), scope: BackupExportScope? = null) {
+        context.dataStore.edit {
+            it[KEY_LAST_LOCAL_BACKUP] = timestamp
+            if (scope != null) it[if (scope == BackupExportScope.ALL_DATA) KEY_LAST_FULL else KEY_LAST_PARTIAL] = timestamp
+        }
     }
 
     suspend fun recordCloudBackup(timestamp: Long = System.currentTimeMillis()) {

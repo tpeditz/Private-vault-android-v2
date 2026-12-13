@@ -170,6 +170,27 @@ class V204HardeningRegressionTest {
     }
 
     @Test
+    fun passwordAliasIsNeverAUsername() = runBlocking {
+        val sessions = VaultSessionManager().apply {
+            openSession(VaultSessionManager.REAL_SLOT, ByteArray(32) { 0x31 }, false)
+        }
+        val repository = VaultRepository(InMemoryVaultDao(), sessions, tempFolder.newFolder(), tempFolder.newFolder())
+        for (header in listOf("user_password", "user_pass")) {
+            for (hasUser in listOf(true, false)) {
+                val name = "$header-$hasUser"
+                val column = if (hasUser) ",username" else ""
+                val value = if (hasUser) ",example" else ""
+                val csv = "name,$header$column\n$name,synthetic$value\n"
+                assertEquals(1 to 0, repository.importCredentialsFromCsv(csv.byteInputStream()))
+                val record = repository.getAllItemsForActiveSlot().filterIsInstance<CredentialRecord>()
+                    .single { it.serviceName == name }
+                assertTrue(record.password == "synthetic")
+                assertTrue(record.username == if (hasUser) "example" else "")
+            }
+        }
+    }
+
+    @Test
     fun testCsvImportPrioritizesLoginUriSeparatesDuplicatesAndEnforcesBounds() = runBlocking {
         val filesDir = tempFolder.newFolder("files_csv")
         val cacheDir = tempFolder.newFolder("cache_csv")
@@ -199,6 +220,15 @@ class V204HardeningRegressionTest {
         assertEquals("P@ssword#1234", bank.password)
         assertEquals("line1\nline2", bank.notes)
         assertEquals("Finance", bank.folderName)
+        val folder = repository.getAllItemsForActiveSlot().filterIsInstance<VaultFolder>().single { it.name == "Finance" }
+        assertEquals(folder.id, bank.folderId)
+        val more = "name,password_hint,password,username,notes,folder\n" +
+            "Sample,hint,actual,alice,first,Finance\nSample,hint,actual,alice,second,Finance\n"
+        assertEquals(2 to 0, repository.importCredentialsFromCsv(more.byteInputStream()))
+        val sample = repository.getAllItemsForActiveSlot().filterIsInstance<CredentialRecord>().filter { it.serviceName == "Sample" }
+        assertEquals(2, sample.size)
+        assertTrue(sample.all { it.password == "actual" && it.folderId == folder.id })
+        assertEquals(0 to 2, repository.importCredentialsFromCsv(more.byteInputStream()))
 
         // Reject oversized CSV payload safely without saving partial garbage
         val hugePayload = ("name,username,password\n" + "a".repeat(5 * 1024 * 1024 + 64))

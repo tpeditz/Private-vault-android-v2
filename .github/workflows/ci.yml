@@ -54,3 +54,27 @@ jobs:
             app/build/reports/lint-results-debug.*
             app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+  selection-smoke:
+    name: Selection and Trash on Android
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Boot a disposable Android emulator
+        run: |
+          sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+          echo no | avdmanager create avd -n vaulttest -k "system-images;android-35;google_apis;x86_64"
+          sudo chown "$(whoami)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -avd vaulttest -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb shell input keyevent 82
+      - name: Check selection and restore controls
+        run: bash gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.tpeditz.privatevault.v2.ui.SelectionSmokeTest

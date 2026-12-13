@@ -1551,6 +1551,19 @@ class VaultRepository(
         itemId: String,
         expectedClass: kotlin.reflect.KClass<out VaultItem>,
         expectedSessionId: Long? = null
+    ): Boolean = changeTrashedRecord(itemId, expectedClass, expectedSessionId, restore = false)
+
+    suspend fun restoreTrashedRecord(
+        itemId: String,
+        expectedClass: kotlin.reflect.KClass<out VaultItem>,
+        expectedSessionId: Long
+    ): Boolean = changeTrashedRecord(itemId, expectedClass, expectedSessionId, restore = true)
+
+    private suspend fun changeTrashedRecord(
+        itemId: String,
+        expectedClass: kotlin.reflect.KClass<out VaultItem>,
+        expectedSessionId: Long?,
+        restore: Boolean
     ): Boolean = withContext(Dispatchers.IO) {
         vaultMutationMutex.withLock {
             val session = sessionManager.requireUnlockedSession()
@@ -1585,7 +1598,17 @@ class VaultRepository(
                 ) {
                     throw IllegalStateException("Vault session changed before delete completed.")
                 }
-                dao.deleteRecord(session.slotId, itemId)
+                if (restore) {
+                    val now = System.currentTimeMillis()
+                    val restored = when (decoded) {
+                        is NoteRecord -> decoded.copy(isTrashed = false, updatedAtEpochMs = now)
+                        is CredentialRecord -> decoded.copy(isTrashed = false, updatedAtEpochMs = now)
+                        else -> return@withLock false
+                    }
+                    saveItemLocked(restored, session.sessionId)
+                } else {
+                    dao.deleteRecord(session.slotId, itemId)
+                }
                 true
             } finally {
                 Arrays.fill(dek, 0.toByte())
@@ -2402,18 +2425,26 @@ class VaultRepository(
             val headers = rows.first()
             var titleIdx = -1
             var userIdx = -1
-            var pwdIdx = -1
+            val passwordColumns = headers.indices.filter { index ->
+                val key = headers[index].trim().removePrefix("\uFEFF").lowercase(Locale.US)
+                key in setOf("password", "pass", "login_password", "login password", "passwd", "pwd") ||
+                    key.endsWith("_pass") || key == "user_password"
+            }
+            require(passwordColumns.size <= 1) { "Multiple password columns. Keep only one password column." }
+            val pwdIdx = passwordColumns.singleOrNull() ?: -1
+            require(pwdIdx >= 0 || headers.none { it.contains("password", ignoreCase = true) }) {
+                "Ambiguous password column. Rename the correct column to password."
+            }
             var urlIdx = -1
             var notesIdx = -1
             var folderIdx = -1
 
             headers.forEachIndexed { index, rawHeader ->
+                if (index == pwdIdx) return@forEachIndexed
                 val h = rawHeader.trim().removePrefix("\uFEFF").lowercase(Locale.US)
                 when {
                     h.contains("url") || h.contains("website") || h.contains("uri") || h == "origin" ->
                         if (urlIdx == -1) urlIdx = index
-                    h.contains("password") || h == "pass" || h.endsWith("_pass") ->
-                        if (pwdIdx == -1) pwdIdx = index
                     h.contains("username") || h.contains("email") || h.contains("user") || h == "login" || h.startsWith("login_user") ->
                         if (userIdx == -1) userIdx = index
                     h.contains("title") || h.contains("service") || h == "name" || h == "site_name" ->
@@ -2430,16 +2461,44 @@ class VaultRepository(
             }
 
             requireCsvSessionValid()
-            val existingFingerprints = getAllItemsForActiveSlot(initialSessionId)
-                .filterIsInstance<CredentialRecord>()
+            val existingItems = getAllItemsForActiveSlot(initialSessionId)
+            val folderIds = existingItems.filterIsInstance<VaultFolder>()
+                .filter { it.scope == FolderScope.CREDENTIALS }
+                .associate { it.name.lowercase(Locale.US) to it.id }.toMutableMap()
+            val existingFingerprints = existingItems.filterIsInstance<CredentialRecord>()
                 .filter { !it.isTrashed }
                 .mapTo(HashSet()) { c ->
-                    "${c.serviceName.lowercase(Locale.US)}|${c.username}|${c.websiteUrl}|${c.password}"
+                    listOf(c.serviceName.lowercase(Locale.US), c.username, c.websiteUrl, c.password,
+                        c.notes, c.folderName.lowercase(Locale.US))
                 }
 
             val entitiesToInsert = ArrayList<EncryptedRecordEntity>(rows.size.coerceAtMost(256))
             val dek = session.borrowDekCopy()
             try {
+                fun stage(item: VaultItem) {
+                    val encoded = VaultRecordCodec.encode(item)
+                    val nonce = CryptoEngine.generateNonce()
+                    val aad = CryptoEngine.buildRecordAad(targetSlot, item.id)
+                    val ciphertext = try {
+                        CryptoEngine.encryptAesGcm(
+                            keyBytes = dek,
+                            nonce = nonce,
+                            plaintext = encoded,
+                            aad = aad
+                        )
+                    } finally {
+                        Arrays.fill(encoded, 0.toByte())
+                    }
+                    entitiesToInsert.add(
+                        EncryptedRecordEntity(
+                            recordId = item.id,
+                            vaultSlot = targetSlot,
+                            schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION,
+                            nonce = nonce,
+                            ciphertext = ciphertext
+                        )
+                    )
+                }
                 for (rowIndex in 1 until rows.size) {
                     callerContext.ensureActive()
                     requireCsvSessionValid()
@@ -2472,7 +2531,8 @@ class VaultRepository(
                     } else {
                         rawTitle
                     }
-                    val fingerprint = "${resolvedTitle.lowercase(Locale.US)}|$username|$url|$password"
+                    val folderKey = folderName.lowercase(Locale.US)
+                    val fingerprint = listOf(resolvedTitle.lowercase(Locale.US), username, url, password, notes, folderKey)
                     if (!existingFingerprints.add(fingerprint)) {
                         skippedCount++
                         continue
@@ -2484,30 +2544,13 @@ class VaultRepository(
                         password = password,
                         websiteUrl = url,
                         notes = notes,
-                        folderName = folderName
+                        folderName = folderName,
+                        folderId = folderIds.getOrPut(folderKey) {
+                            if (VaultFolder.isDefaultGeneralName(folderName)) VaultFolder.DEFAULT_CREDENTIAL_FOLDER_ID
+                            else VaultFolder(name = folderName, scope = FolderScope.CREDENTIALS).also { stage(it) }.id
+                        }
                     )
-                    val encoded = VaultRecordCodec.encode(cred)
-                    val nonce = CryptoEngine.generateNonce()
-                    val aad = CryptoEngine.buildRecordAad(targetSlot, cred.id)
-                    val ciphertext = try {
-                        CryptoEngine.encryptAesGcm(
-                            keyBytes = dek,
-                            nonce = nonce,
-                            plaintext = encoded,
-                            aad = aad
-                        )
-                    } finally {
-                        Arrays.fill(encoded, 0.toByte())
-                    }
-                    entitiesToInsert.add(
-                        EncryptedRecordEntity(
-                            recordId = cred.id,
-                            vaultSlot = targetSlot,
-                            schemaVersion = CryptoEngine.RECORD_SCHEMA_VERSION,
-                            nonce = nonce,
-                            ciphertext = ciphertext
-                        )
-                    )
+                    stage(cred)
                     importedCount++
                 }
 

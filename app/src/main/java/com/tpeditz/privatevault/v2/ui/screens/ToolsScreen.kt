@@ -381,8 +381,9 @@ fun StrengthAuditToolView(
     val passwords = activeCreds.map { it.password }
     val reuseMap = OfflinePasswordStrengthEstimator.computeVaultReuseFrequencyMap(passwords)
 
+    val reused = reuseMap.filterValues { it > 1 }.keys
     val weakItems = activeCreds.filter { cred ->
-        val report = OfflinePasswordStrengthEstimator.evaluate(cred.password)
+        val report = OfflinePasswordStrengthEstimator.evaluate(cred.password, existingVaultPasswords = reused)
         report.band == OfflinePasswordStrengthEstimator.StrengthBand.CRITICAL ||
             report.band == OfflinePasswordStrengthEstimator.StrengthBand.WEAK
     }
@@ -691,7 +692,7 @@ fun AuthenticatorToolView(
                     )
                     OutlinedTextField(
                         value = secret,
-                        onValueChange = { secret = it; scanError = null },
+                        onValueChange = { secret = it; parsedDigits = 6; parsedPeriod = 30; parsedAlgo = TotpAlgorithm.SHA1; scanError = null },
                         label = { Text("Secret Key (Base32)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(

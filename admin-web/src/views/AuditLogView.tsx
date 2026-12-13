@@ -1,16 +1,28 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import type { AuditLogRecord } from "../types/controlCenter";
 
 interface AuditLogViewProps {
   logs: AuditLogRecord[];
+  api?: Pick<import("../lib/controlCenterApi").ControlCenterApi, "fetchAuditPage">;
 }
 
-export const AuditLogView: React.FC<AuditLogViewProps> = ({ logs }) => {
+export const AuditLogView: React.FC<AuditLogViewProps> = ({ logs, api }) => {
   const [entityFilter, setEntityFilter] = useState<string>("all");
 
-  const filtered = useMemo(() => {
-    return entityFilter === "all" ? logs : logs.filter((l) => l.entity === entityFilter);
-  }, [logs, entityFilter]);
+  const [page, setPage] = useState(0);
+  const [result, setResult] = useState<{ rows: AuditLogRecord[]; failed?: boolean } | null>(null);
+  useEffect(() => {
+    if (!api?.fetchAuditPage) return;
+    let cancelled = false;
+    setResult(null);
+    api.fetchAuditPage(entityFilter, page).then(
+      rows => { if (!cancelled) setResult({ rows }); },
+      () => { if (!cancelled) setResult({ rows: [], failed: true }); }
+    );
+    return () => { cancelled = true; };
+  }, [api, entityFilter, page, logs]);
+  const filtered = api?.fetchAuditPage ? (result?.rows ?? []).slice(0, 100)
+    : logs.filter(row => entityFilter === "all" || row.entity === entityFilter);
 
   return (
     <div className="panel">
@@ -26,7 +38,7 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({ logs }) => {
           <select
             id="audit-entity-filter"
             value={entityFilter}
-            onChange={(e) => setEntityFilter(e.target.value)}
+            onChange={(e) => { setPage(0); setEntityFilter(e.target.value); }}
           >
             <option value="all">All entities</option>
             <option value="releases">releases</option>
@@ -38,7 +50,16 @@ export const AuditLogView: React.FC<AuditLogViewProps> = ({ logs }) => {
         </div>
       </div>
 
-      {filtered.length === 0 ? (
+      {api?.fetchAuditPage && (
+        <nav aria-label="Audit pages">
+          <button disabled={!page || !result} onClick={() => setPage(page - 1)}>Previous</button>
+          <span> Page {page + 1} </span>
+          <button disabled={(result?.rows.length ?? 0) <= 100} onClick={() => setPage(page + 1)}>Next</button>
+        </nav>
+      )}
+      {api?.fetchAuditPage && !result ? <p>Loading events…</p>
+        : result?.failed ? <p role="alert">Could not load events. Refresh to retry.</p>
+        : filtered.length === 0 ? (
         <p className="muted" style={{ marginBottom: 0 }}>
           No audit entries found for this filter.
         </p>

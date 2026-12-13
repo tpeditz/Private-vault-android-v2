@@ -19,23 +19,24 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import com.tpeditz.privatevault.v2.ui.components.VaultSearch
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SaveAlt
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -96,14 +97,15 @@ fun HomeScreen(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
-                        imageVector = Icons.Default.Shield,
+                        imageVector = Icons.Rounded.Shield,
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(28.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "PRIVATE VAULT",
+                        text = "Private Vault",
+                        maxLines = 1,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -113,7 +115,7 @@ fun HomeScreen(
             actions = {
                 IconButton(onClick = onLockVault) {
                     Icon(
-                        imageVector = Icons.Default.Lock,
+                        imageVector = Icons.Rounded.Lock,
                         contentDescription = "Lock Vault",
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -135,33 +137,16 @@ fun HomeScreen(
             }
         }
 
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = { searchQuery = it },
-            placeholder = { Text("Search notes, passwords, media, docs...") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
-                        Icon(Icons.Default.Clear, contentDescription = "Clear")
-                    }
-                }
-            },
-            singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(16.dp)
-        )
+        VaultSearch(searchQuery, "Search your vault") { searchQuery = it }
 
         if (debouncedQuery.isNotBlank()) {
             val q = debouncedQuery
             val matchedNotes = remember(q, uiState.notes) {
-                uiState.notes.filter { !it.isTrashed && (it.title.contains(q, true) || it.body.contains(q, true)) }
+                uiState.notes.filter { !it.isTrashed && (it.title.contains(q, true) || it.body.contains(q, true) || it.checklistItems.any { entry -> entry.text.contains(q, true) } || it.tags.any { tag -> tag.contains(q, true) }) }
             }
             val matchedPasswords = remember(q, uiState.credentials) {
                 uiState.credentials.filter {
-                    !it.isTrashed && (it.serviceName.contains(q, true) || it.username.contains(q, true) || it.websiteUrl.contains(q, true))
+                    !it.isTrashed && (it.serviceName.contains(q, true) || it.username.contains(q, true) || it.websiteUrl.contains(q, true) || it.accountLabel.contains(q, true))
                 }
             }
             val matchedMedia = remember(q, uiState.media) {
@@ -182,7 +167,15 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 item {
-                    Text("$totalMatches results found for \"$q\"", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                    Text(
+                        text = when (totalMatches) {
+                            0 -> "No results for \"$q\""
+                            1 -> "1 result for \"$q\""
+                            else -> "$totalMatches results for \"$q\""
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (matchedNotes.isNotEmpty()) {
@@ -190,10 +183,10 @@ fun HomeScreen(
                     items(matchedNotes, key = { "note_${it.id}" }) { note ->
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().clickable { onNavigateToSecondary(SecondaryDestination.NoteEditor(note.id)) },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(note.title.ifBlank { "Untitled Note" }, fontWeight = FontWeight.SemiBold)
@@ -207,14 +200,14 @@ fun HomeScreen(
                 }
 
                 if (matchedPasswords.isNotEmpty()) {
-                    item { Text("Passwords (${matchedPasswords.size})", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
+                    item { Text("Logins (${matchedPasswords.size})", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary) }
                     items(matchedPasswords, key = { "cred_${it.id}" }) { cred ->
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().clickable { onNavigateToSecondary(SecondaryDestination.PasswordEditor(cred.id)) },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(cred.serviceName, fontWeight = FontWeight.SemiBold)
@@ -230,10 +223,10 @@ fun HomeScreen(
                     items(matchedMedia, key = { "media_${it.id}" }) { med ->
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().clickable { onNavigateToSecondary(SecondaryDestination.MediaViewer(med.id)) },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(med.originalFileName, fontWeight = FontWeight.SemiBold)
                             }
@@ -246,10 +239,10 @@ fun HomeScreen(
                     items(matchedDocs, key = { "doc_${it.id}" }) { doc ->
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().clickable { onNavigateToSecondary(SecondaryDestination.DocumentViewer(doc.id)) },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Description, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(doc.originalFileName, fontWeight = FontWeight.SemiBold)
                             }
@@ -262,10 +255,10 @@ fun HomeScreen(
                     items(matchedLinks, key = { "link_${it.id}" }) { link ->
                         OutlinedCard(
                             modifier = Modifier.fillMaxWidth().clickable { onNavigateToSecondary(SecondaryDestination.LinkEditor(link.id)) },
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(16.dp)
                         ) {
                             Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Rounded.Bookmark, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
                                     Text(link.title, fontWeight = FontWeight.SemiBold)
@@ -292,7 +285,7 @@ fun HomeScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 "Online services are in maintenance. Your local offline vault works normally.",
@@ -324,12 +317,12 @@ fun HomeScreen(
                                 )
                                 IconButton(
                                     onClick = { onDismissAnnouncement(ann) },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
-                                        Icons.Default.Close,
+                                        Icons.Rounded.Close,
                                         contentDescription = "Dismiss announcement",
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }
@@ -366,7 +359,7 @@ fun HomeScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Security,
+                                        imageVector = Icons.Rounded.Security,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
@@ -388,7 +381,7 @@ fun HomeScreen(
                             }
 
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer
                             ) {
                                 Text(
@@ -437,14 +430,20 @@ fun HomeScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                         val lastBackupText = if (uiState.privacyMetrics.lastLocalBackupEpochMs > 0) {
                             val df = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-                            "Last backup: " + df.format(Date(uiState.privacyMetrics.lastLocalBackupEpochMs))
+                            val metrics = uiState.privacyMetrics
+                            val label = when (metrics.lastLocalBackupEpochMs) {
+                                metrics.lastFullLocalMs -> "Full backup"
+                                metrics.lastPartialLocalMs -> "Partial backup"
+                                else -> "Backup (scope unknown)"
+                            }
+                            "$label · " + df.format(Date(metrics.lastLocalBackupEpochMs))
                         } else {
                             "No local backup created yet"
                         }
                         Text(
                             text = lastBackupText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -493,19 +492,19 @@ fun HomeScreen(
                 ) {
                     QuickActionCard(
                         title = "New Note",
-                        icon = Icons.Default.Description,
+                        icon = Icons.Rounded.Description,
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigateToSecondary(SecondaryDestination.NoteEditor()) }
                     )
                     QuickActionCard(
                         title = "New Password",
-                        icon = Icons.Default.Key,
+                        icon = Icons.Rounded.Key,
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigateToSecondary(SecondaryDestination.PasswordEditor()) }
                     )
                     QuickActionCard(
                         title = "Generate",
-                        icon = Icons.Default.Refresh,
+                        icon = Icons.Rounded.Refresh,
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigateToSecondary(SecondaryDestination.Tools) }
                     )
@@ -519,19 +518,19 @@ fun HomeScreen(
                 ) {
                     QuickActionCard(
                         title = "Media",
-                        icon = Icons.Default.PhotoLibrary,
+                        icon = Icons.Rounded.PhotoLibrary,
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigateToTab(PrimaryTab.MEDIA) }
                     )
                     QuickActionCard(
                         title = "Save Link",
-                        icon = Icons.Default.Bookmark,
+                        icon = Icons.Rounded.Bookmark,
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigateToSecondary(SecondaryDestination.LinkEditor()) }
                     )
                     QuickActionCard(
                         title = "Back Up",
-                        icon = Icons.Default.SaveAlt,
+                        icon = Icons.Rounded.SaveAlt,
                         modifier = Modifier.weight(1f),
                         onClick = { onNavigateToSecondary(SecondaryDestination.BackupAndRestore) }
                     )
@@ -558,7 +557,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Timer,
+                                imageVector = Icons.Rounded.Timer,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.secondary,
                                 modifier = Modifier.size(24.dp)
@@ -593,7 +592,7 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Security,
+                                imageVector = Icons.Rounded.Security,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(24.dp)
@@ -656,10 +655,10 @@ fun HomeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             val icon = when (item) {
-                                is NoteRecord -> Icons.Default.Description
-                                is CredentialRecord -> Icons.Default.Key
-                                is SecureLinkRecord -> Icons.Default.Bookmark
-                                else -> Icons.Default.Folder
+                                is NoteRecord -> Icons.Rounded.Description
+                                is CredentialRecord -> Icons.Rounded.Key
+                                is SecureLinkRecord -> Icons.Rounded.Bookmark
+                                else -> Icons.Rounded.Folder
                             }
                             Icon(
                                 imageVector = icon,
