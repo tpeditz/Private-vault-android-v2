@@ -80,3 +80,44 @@ jobs:
       - name: Deploy the website
         id: deployment
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+  deploy-cloudflare:
+    name: Deploy public website to Cloudflare
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Download the verified website build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/private-vault-pages-artifact
+
+      - name: Stage the public website
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact="$RUNNER_TEMP/private-vault-pages-artifact/artifact.tar"
+          public_dir="$RUNNER_TEMP/private-vault-public"
+          mkdir -p "$public_dir"
+          tar --extract --file "$artifact" --directory "$public_dir" --exclude='./admin' --exclude='admin'
+          test -f "$public_dir/index.html"
+          test ! -e "$public_dir/admin"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+
+      - name: Publish to tpvault.pages.dev
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 08b52f9d4fbaf75f7bba4c2d4a77d5ec
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo "::warning::Cloudflare deployment skipped. Add the CLOUDFLARE_API_TOKEN repository secret."
+            exit 0
+          fi
+          npx --yes wrangler@4.173.1 pages deploy "$RUNNER_TEMP/private-vault-public" --project-name=tpvault --branch=main
