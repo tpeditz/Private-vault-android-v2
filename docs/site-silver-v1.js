@@ -4,7 +4,7 @@
   document.documentElement.classList.add("js");
   const nav = document.querySelector(".main-nav");
   const toggle = document.querySelector(".menu-toggle");
-  const mobile = window.matchMedia("(max-width: 600px)");
+  const mobile = window.matchMedia("(max-width: 700px)");
   function setMenu(open) {
     if (!nav || !toggle) return;
     nav.classList.toggle("is-open", open);
@@ -18,6 +18,9 @@
       if (e.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") {
         setMenu(false); toggle.focus();
       }
+    });
+    nav.parentElement.addEventListener("focusout", e => {
+      if (!nav.parentElement.contains(e.relatedTarget)) setMenu(false);
     });
     document.addEventListener("click", e => {
       if (!nav.contains(e.target) && !toggle.contains(e.target)) setMenu(false);
@@ -62,8 +65,8 @@
       t.addEventListener("click", () => select(i));
       t.addEventListener("keydown", e => {
         let next;
-        if (e.key === "ArrowDown" || e.key === "ArrowRight") next = (i + 1) % tabs.length;
-        else if (e.key === "ArrowUp" || e.key === "ArrowLeft") next = (i - 1 + tabs.length) % tabs.length;
+        if (e.key === (mobile.matches ? "ArrowRight" : "ArrowDown")) next = (i + 1) % tabs.length;
+        else if (e.key === (mobile.matches ? "ArrowLeft" : "ArrowUp")) next = (i - 1 + tabs.length) % tabs.length;
         else if (e.key === "Home") next = 0;
         else if (e.key === "End") next = tabs.length - 1;
         else return;
@@ -71,37 +74,5 @@
       });
     });
     select(0);
-  }
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  if (!reduce.matches && "IntersectionObserver" in window) {
-    const items = document.querySelectorAll(".reveal");
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
-        if (entry.isIntersecting) {
-          entry.target.classList.add("is-visible");
-          observer.unobserve(entry.target);
-        }
-      });
-    }, { threshold: 0.07, rootMargin: "0px 0px -18px 0px" });
-    document.documentElement.classList.add("motion-ready");
-    items.forEach(item => {
-      item.addEventListener("focusin", () => {
-        item.classList.add("is-visible"); observer.unobserve(item);
-      });
-      observer.observe(item);
-    });
-  }
-  const progress = document.querySelector(".reading-progress");
-  if (progress) {
-    let queued = false;
-    const draw = () => {
-      const extent = document.documentElement.scrollHeight - window.innerHeight;
-      progress.style.transform = "scaleX(" + (extent > 0 ? Math.max(0, Math.min(1, window.scrollY / extent)) : 0) + ")";
-      queued = false;
-    };
-    const schedule = () => { if (!queued) { queued = true; window.requestAnimationFrame(draw); } };
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    draw();
   }
 })();

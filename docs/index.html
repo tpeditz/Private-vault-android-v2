@@ -5,7 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Private Vault for Android. Store passwords, notes, media and documents in a locally encrypted vault, with optional encrypted Google Drive backup.">
   <meta name="theme-color" content="#080808">
-  <title>Private Vault — Your privacy, in your hands.</title>
+  <title>Private Vault for Android | Encrypted passwords, notes and files</title>
+  <link rel="canonical" href="https://tpeditz.github.io/Private-vault-android-v2/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://tpeditz.github.io/Private-vault-android-v2/">
+  <meta property="og:title" content="Private Vault for Android">
+  <meta property="og:description" content="Keep passwords, notes and files encrypted on your Android device. Use your vault offline and choose where to back it up.">
+  <meta property="og:image" content="https://tpeditz.github.io/Private-vault-android-v2/vault-folder.webp">
+  <meta property="og:image:alt" content="A folder holding a photograph and notes, illustrated in black and silver">
   <link rel="icon" href="logo.png" type="image/png">
   <link rel="stylesheet" href="site-silver-v1.css">
   <script src="site-silver-v1.js" defer></script>
@@ -19,155 +26,115 @@
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
   <symbol id="i-note" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/></symbol>
   <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8" cy="9" r="2"/><path d="m3 17 5-5 5 5 3-3 5 5"/></symbol>
-  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7h7l2 3h9v10H3zM3 7V4h7l2 3h7"/></symbol>
   <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M6 17a5 5 0 0 1-1-9.9 7 7 0 0 1 13 1.5A4.5 4.5 0 0 1 18 17M12 11v10m-4-4 4 4 4-4"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="m12 2-8 4v5c0 5 4 9 8 11 4-2 8-6 8-11V6l-8-4zM8 12l3 3 5-6"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
   <symbol id="i-update" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 1 3 7M3 12V5m0 7h7"/></symbol>
   <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
-  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="i-device" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18h4"/></symbol>
 </svg>
 <header class="site-header" id="top">
   <div class="wrapper nav">
-    <a class="brand" href="./" aria-label="Private Vault home"><img src="logo.png" width="40" height="40" alt=""><span>Private Vault<small>BY TP EDITZ</small></span></a>
+    <a class="brand" href="./" aria-label="Private Vault home"><img src="logo.png" width="40" height="40" alt=""><span>Private Vault</span></a>
     <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="Open navigation"><svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg></button>
     <nav id="main-nav" class="main-nav" aria-label="Main navigation">
       <a href="#features">Features</a>
       <a href="#privacy">Privacy</a>
       <a href="#how-it-works">Get started</a>
+      <a href="#faq">FAQ</a>
       <a class="nav-download" href="https://github.com/tpeditz/Private-vault-android-v2/releases/latest">Download <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
     </nav>
   </div>
-  <div class="reading-progress" aria-hidden="true"></div>
 </header>
 <main id="main">
   <section class="hero wrapper" aria-labelledby="hero-title">
     <div class="hero-copy">
-      <div class="eyebrow hero-kicker"><span class="mark"></span> Designed for Android <span class="separator"></span> Local-first</div>
-      <h1 id="hero-title">Your privacy,<br><span>in your hands.</span></h1>
-      <p class="intro">Give your passwords, personal notes, photos and important files a place of their own. A locally encrypted vault built for everyday life.</p>
-      <div class="button-row">
-        <a class="button primary" href="https://github.com/tpeditz/Private-vault-android-v2/releases/latest"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg> Download for Android <svg class="icon arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
-        <a class="button secondary" href="#features">Explore the vault <svg class="icon arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <div class="platform">
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M1 18a11 11 0 0 1 22 0H1Z"/><path d="m5 4 3 5m11-5-3 5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          <circle cx="7" cy="14" r="1.2" fill="black"/><circle cx="17" cy="14" r="1.2" fill="black"/>
+        </svg>
+        For Android 7.0+
       </div>
-      <p class="meta">Android 7.0+ <span>·</span> Official release on GitHub</p>
+      <h1 id="hero-title">Keep private files <span>on your device.</span></h1>
+      <p class="intro">Private Vault encrypts your passwords, notes, photos and documents on your phone. Open them offline without a Google account.</p>
+      <div class="button-row">
+        <a class="button primary" href="https://github.com/tpeditz/Private-vault-android-v2/releases/latest"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg> Download for Android</a>
+        <p class="meta">Get the APK from the latest GitHub release.</p>
+        <a class="button secondary" href="#features">Explore features <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      </div>
     </div>
-    <div class="hero-visual" aria-hidden="true">
-      <div class="visual-heading"><span>PRIVATE VAULT / 01</span><span><i></i> ON-DEVICE</span></div>
-      <svg class="vault-art" viewBox="0 0 560 470" xmlns="http://www.w3.org/2000/svg" fill="none" aria-hidden="true">
-        <defs>
-          <linearGradient id="steel" x1="86" y1="44" x2="448" y2="433" gradientUnits="userSpaceOnUse"><stop stop-color="#F5F5F5"/><stop offset=".18" stop-color="#848484"/><stop offset=".45" stop-color="#292929"/><stop offset=".65" stop-color="#B4B4B4"/><stop offset=".83" stop-color="#4D4D4D"/><stop offset="1" stop-color="#BFBFBF"/></linearGradient>
-          <linearGradient id="plate" x1="126" y1="77" x2="439" y2="407" gradientUnits="userSpaceOnUse"><stop stop-color="#393939"/><stop offset=".48" stop-color="#141414"/><stop offset="1" stop-color="#242424"/></linearGradient>
-          <linearGradient id="edge" x1="115" y1="62" x2="439" y2="410" gradientUnits="userSpaceOnUse"><stop stop-color="#909090"/><stop offset=".5" stop-color="#333333"/><stop offset="1" stop-color="#686868"/></linearGradient>
-          <linearGradient id="lock" x1="230" y1="172" x2="325" y2="326" gradientUnits="userSpaceOnUse"><stop stop-color="#FAFAFA"/><stop offset=".3" stop-color="#BCBCBC"/><stop offset=".68" stop-color="#737373"/><stop offset="1" stop-color="#B2B2B2"/></linearGradient>
-          <radialGradient id="inner" cx="0" cy="0" r="1" gradientTransform="translate(230 158) rotate(58) scale(270)" gradientUnits="userSpaceOnUse"><stop stop-color="#494949"/><stop offset=".6" stop-color="#232323"/><stop offset="1" stop-color="#121212"/></radialGradient>
-          <pattern id="gridlines" width="32" height="32" patternUnits="userSpaceOnUse"><path d="M32 0H0v32" stroke="#CECECE" stroke-opacity=".045" stroke-width="1"/></pattern>
-          <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="22" stdDeviation="22" flood-color="#000" flood-opacity=".75"/></filter>
-        </defs>
-        <rect width="560" height="470" fill="url(#gridlines)"/>
-        <circle cx="280" cy="235" r="211" stroke="#797979" stroke-opacity=".17" stroke-dasharray="3 7"/>
-        <circle cx="280" cy="235" r="190" stroke="#797979" stroke-opacity=".13"/>
-        <path d="M280 13v29m0 385v29M59 235H29m502 0h-30" stroke="#888" stroke-opacity=".45"/>
-        <g class="vault-body" filter="url(#shadow)">
-          <rect x="123" y="73" width="314" height="329" rx="32" fill="#101010" stroke="#3B3B3B" stroke-width="2" transform="translate(3 7)"/>
-          <rect x="120" y="65" width="320" height="334" rx="33" fill="url(#plate)" stroke="url(#edge)" stroke-width="1.5"/>
-          <rect x="131" y="76" width="298" height="312" rx="25" stroke="#111" stroke-width="2"/>
-          <rect x="133" y="78" width="294" height="308" rx="23" stroke="#666" stroke-opacity=".32"/>
-          <path d="M139 94c0-9 8-16 16-16h246M422 370c0 9-7 16-16 16H155" stroke="#777" stroke-opacity=".35"/>
-          <g stroke="#888" stroke-width="1.1"><circle cx="151" cy="96" r="5"/><path d="M148.5 96h5"/><circle cx="409" cy="96" r="5"/><path d="M406.5 96h5"/><circle cx="151" cy="368" r="5"/><path d="M148.5 368h5"/><circle cx="409" cy="368" r="5"/><path d="M406.5 368h5"/></g>
-          <circle cx="280" cy="231" r="121" fill="#121212" stroke="#454545"/>
-          <circle cx="280" cy="231" r="109" fill="url(#steel)" stroke="#C6C6C6" stroke-opacity=".7"/>
-          <circle cx="280" cy="231" r="98" fill="url(#inner)" stroke="#090909" stroke-width="2.4"/>
-          <circle cx="280" cy="231" r="90" stroke="#878787" stroke-opacity=".35" stroke-width="1"/>
-          <path d="M280 125v7m0 199v7M174 231h7m198 0h7M205 156l5 5m140 140 5 5m0-150-5 5M205 306l5-5" stroke="#D0D0D0" stroke-opacity=".8" stroke-width="2"/>
-          <path d="M251 221v-19a29 29 0 0 1 58 0v19" stroke="#101010" stroke-width="20" stroke-linecap="round" transform="translate(0 5)"/>
-          <path d="M251 221v-19a29 29 0 0 1 58 0v19" stroke="url(#lock)" stroke-width="15" stroke-linecap="round"/>
-          <rect x="230" y="218" width="100" height="76" rx="14" fill="#0A0A0A" transform="translate(0 4)"/>
-          <rect x="230" y="216" width="100" height="76" rx="14" fill="url(#lock)" stroke="#D5D5D5" stroke-opacity=".55"/>
-          <path d="M240 231a5 5 0 0 1 5-5h70" stroke="#F0F0F0" stroke-opacity=".65" stroke-linecap="round"/>
-          <circle cx="280" cy="248" r="7.5" fill="#1F1F1F"/><rect x="277" y="248" width="6" height="18" rx="2" fill="#1F1F1F"/>
-          <rect x="254" y="349" width="52" height="5" rx="2.5" fill="#090909"/>
-          <rect x="263" y="350" width="34" height="2" rx="1" fill="#C2C2C2"/>
-        </g>
-        <path d="M97 121H48v-17m415 247h50v17" stroke="#6B6B6B" stroke-dasharray="3 4"/>
-        <circle cx="97" cy="121" r="3" fill="#BDBDBD"/><circle cx="463" cy="351" r="3" fill="#BDBDBD"/>
-      </svg>
-      <div class="visual-footer"><div><strong>Local encrypted storage</strong><span>Illustration of a personal vault</span></div><span class="figure-index">01 — 03</span></div>
-    </div>
+    <img class="folder" src="vault-folder.webp" srcset="vault-folder-small.webp 540w, vault-folder.webp 960w"
+         sizes="(max-width: 700px) min(58vw, 260px), (max-width: 960px) 36vw, min(38vw, 490px)"
+         width="960" height="960" fetchpriority="high" alt="">
   </section>
-  <section class="wrapper foundations" aria-label="Privacy foundations">
-    <div><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg><span><strong>Encrypted on device</strong><small>Keep your vault local.</small></span></div>
-    <div><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg><span><strong>Works offline</strong><small>No account required for local use.</small></span></div>
-    <div><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg><span><strong>Backup is your choice</strong><small>Local or optional Google Drive.</small></span></div>
+  <section class="wrapper storage" aria-label="Storage options">
+    <div><svg class="icon" aria-hidden="true"><use href="#i-device"/></svg><div><h2>On this device</h2><p>Your vault stays encrypted on your phone.</p></div></div>
+    <div><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg><div><h2>Optional backup</h2><p>Save an encrypted copy locally or in Google Drive.</p></div></div>
   </section>
-  <section class="wrapper section feature-section" id="features" aria-labelledby="features-title">
-    <div class="section-heading reveal">
-      <div><div class="eyebrow"><span class="section-number">01</span> What you can keep</div><h2 id="features-title">Everything that matters.<br>One private place.</h2></div>
-      <p>Organize the important parts of your digital life with tools made to work together.</p>
-    </div>
-    <div class="feature-explorer reveal" data-feature-explorer>
+  <section class="wrapper section" id="features" aria-labelledby="features-title">
+    <h2 id="features-title">Inside Private Vault</h2>
+    <div class="feature-explorer" data-feature-explorer>
       <div class="feature-tabs" aria-label="Vault features">
-        <button type="button" class="feature-tab is-selected" id="tab-passwords" data-tab="passwords"><span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><span><strong>Passwords &amp; notes</strong><small>Keep important details organized</small></span><svg class="icon tab-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-        <button type="button" class="feature-tab" id="tab-media" data-tab="media"><span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg></span><span><strong>Photos &amp; files</strong><small>Media, documents and links</small></span><svg class="icon tab-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-        <button type="button" class="feature-tab" id="tab-backup" data-tab="backup"><span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg></span><span><strong>Encrypted backups</strong><small>Make recovery a habit</small></span><svg class="icon tab-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
-        <button type="button" class="feature-tab" id="tab-controls" data-tab="controls"><span class="tab-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></span><span><strong>Privacy controls</strong><small>Choose how you protect access</small></span><svg class="icon tab-arrow" aria-hidden="true"><use href="#i-arrow"/></svg></button>
+        <button type="button" class="feature-tab is-selected" id="tab-passwords" data-tab="passwords"><svg class="icon" aria-hidden="true"><use href="#i-note"/></svg><span class="wide">Passwords &amp; notes</span><span class="short">Logins</span></button>
+        <button type="button" class="feature-tab" id="tab-media" data-tab="media"><svg class="icon" aria-hidden="true"><use href="#i-image"/></svg><span class="wide">Photos &amp; files</span><span class="short">Files</span></button>
+        <button type="button" class="feature-tab" id="tab-backup" data-tab="backup"><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg><span class="wide">Encrypted backups</span><span class="short">Backup</span></button>
+        <button type="button" class="feature-tab" id="tab-controls" data-tab="controls"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg><span class="wide">Privacy controls</span><span class="short">Privacy</span></button>
       </div>
       <div class="feature-panels">
         <article id="panel-passwords" class="feature-panel" data-panel="passwords">
-          <div class="panel-copy"><span class="eyebrow">Your credentials</span><h3>Remember less.<br>Keep more secure.</h3><p>Store passwords and private notes in folders. Generate passwords and review strength guidance without leaving the vault.</p></div>
-          <div class="feature-illustration credential-art" aria-hidden="true"><div class="mock-window"><div class="mock-top"><span><svg class="icon"><use href="#i-lock"/></svg> Passwords</span><span>•••</span></div><div class="mock-row"><div class="mock-avatar">A</div><div><b>Personal account</b><small>••••••••••••</small></div><span class="mock-dot"><svg class="icon"><use href="#i-lock"/></svg></span></div><div class="mock-row"><div class="mock-avatar"><svg class="icon"><use href="#i-note"/></svg></div><div><b>Private notes</b><small>Stored in your vault</small></div></div><div class="mock-meter"><span>Strength guidance</span><div><i></i><i></i><i></i><i></i><i></i></div></div></div></div>
-          <span class="panel-caption">Illustrative preview · Passwords &amp; notes</span>
+          <h3>Passwords and private notes</h3>
+          <p>Store passwords and private notes in folders. Generate passwords and review strength guidance without leaving the vault.</p>
+          <p>Use a separate password for each account so a leaked password only affects one login.</p>
         </article>
         <article id="panel-media" class="feature-panel" data-panel="media">
-          <div class="panel-copy"><span class="eyebrow">Your memories and files</span><h3>Keep personal<br>things personal.</h3><p>Save private photos, videos, documents and links. Organize them in albums and folders.</p></div>
-          <div class="feature-illustration" aria-hidden="true"><div class="mock-window media-window"><div class="mock-top"><span><svg class="icon"><use href="#i-folder"/></svg> Your vault</span><span>•••</span></div><div class="mock-grid"><span><svg class="icon"><use href="#i-image"/></svg><b>Photos</b></span><span><svg class="icon"><use href="#i-folder"/></svg><b>Documents</b></span><span><svg class="icon"><use href="#i-image"/></svg><b>Videos</b></span><span><svg class="icon"><use href="#i-note"/></svg><b>Links</b></span></div></div></div>
-          <span class="panel-caption">Illustrative preview · Media &amp; documents</span>
+          <h3>Photos, videos and documents</h3>
+          <p>Organize photos and videos into albums. Keep documents and saved links in folders.</p>
+          <p>Before a trip, save a copy of your itinerary so you can read it without a connection.</p>
         </article>
         <article id="panel-backup" class="feature-panel" data-panel="backup">
-          <div class="panel-copy"><span class="eyebrow">Your recovery plan</span><h3>Back up.<br>On your terms.</h3><p>Export an encrypted local backup or choose to connect your own Google Drive. Maintain a verified recovery copy of important information.</p></div>
-          <div class="feature-illustration" aria-hidden="true"><div class="mock-window backup-window"><div class="mock-top"><span><svg class="icon"><use href="#i-cloud"/></svg> Backup &amp; restore</span><span>•••</span></div><div class="backup-diagram"><span><svg class="icon"><use href="#i-device"/></svg><b>Your device</b></span><svg class="icon"><use href="#i-arrow"/></svg><span><svg class="icon"><use href="#i-lock"/></svg><b>Encrypted copy</b></span></div><div class="mock-row"><div class="mock-avatar"><svg class="icon"><use href="#i-folder"/></svg></div><div><b>Local export</b><small>Google Drive optional</small></div></div></div></div>
-          <span class="panel-caption">Illustrative preview · Backup choices</span>
+          <h3>Backup and restore</h3>
+          <p>Export an encrypted backup file or connect your Google Drive account to keep a copy there.</p>
+          <p>Before changing phones, check that you can restore your backup and have the password you need.</p>
         </article>
         <article id="panel-controls" class="feature-panel" data-panel="controls">
-          <div class="panel-copy"><span class="eyebrow">Your preferences</span><h3>Protection you<br>can configure.</h3><p>Choose app-locking preferences, optional biometric unlock, screenshot protection and clipboard settings.</p></div>
-          <div class="feature-illustration" aria-hidden="true"><div class="mock-window"><div class="mock-top"><span><svg class="icon"><use href="#i-shield"/></svg> Privacy controls</span><span>•••</span></div><div class="mock-row"><div class="mock-avatar"><svg class="icon"><use href="#i-lock"/></svg></div><div><b>Auto-lock</b><small>Access preferences</small></div></div><div class="mock-row"><div class="mock-avatar"><svg class="icon"><use href="#i-shield"/></svg></div><div><b>Biometric unlock</b><small>Optional</small></div></div><div class="mock-row"><div class="mock-avatar"><svg class="icon"><use href="#i-image"/></svg></div><div><b>Screen protection</b><small>Manage settings</small></div></div></div></div>
-          <span class="panel-caption">Illustrative preview · Privacy controls</span>
+          <h3>When your vault locks</h3>
+          <p>Choose when the app locks. You can also enable biometric unlock and adjust screenshot and clipboard settings.</p>
+          <p>On a shared device, review your lock settings before handing your phone to someone else.</p>
         </article>
       </div>
     </div>
-    <div class="feature-extras reveal">
+    <div class="feature-extras">
       <article><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg><div><h3>Authenticator tools</h3><p>Generate time-based two-factor authentication codes locally.</p></div></article>
-      <article><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><div><h3>Updates, on your terms</h3><p>Check for official releases in the app and review updates before installation.</p></div></article>
+      <article><svg class="icon" aria-hidden="true"><use href="#i-update"/></svg><div><h3>App updates</h3><p>Check for official releases in the app and review updates before installation.</p></div></article>
     </div>
   </section>
   <section class="privacy-band" id="privacy" aria-labelledby="privacy-title">
     <div class="wrapper section privacy-grid">
-      <div class="privacy-copy reveal">
-        <div class="eyebrow"><span class="section-number">02</span> Built around your choices</div>
-        <h2 id="privacy-title">Privacy without<br>the complexity.</h2>
-        <p>Private Vault is designed around local storage. Internet access is needed for optional online services, not for opening your local vault.</p>
+      <div class="privacy-copy">
+        <h2 id="privacy-title">Where your data lives</h2>
+        <p>You can open your vault offline. Connecting to Google Drive or checking for app updates requires internet access.</p>
         <a class="text-link" href="privacy.html">Read the privacy policy <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </div>
-      <div class="principles reveal">
-        <article><span class="principle-num">01</span><div><h3>Your device comes first.</h3><p>Vault records are encrypted on your device. No Google account is required to use local features.</p></div></article>
-        <article><span class="principle-num">02</span><div><h3>You decide when to back up.</h3><p>Optional encrypted Google Drive backups use the account you choose.</p></div></article>
-        <article><span class="principle-num">03</span><div><h3>Recovery is important.</h3><p>Keep your vault and backup passwords safe. Losing a required password may prevent recovery.</p></div></article>
+      <div class="principles">
+        <article><div><h3>On this device</h3><p>Vault records are encrypted on your device. No Google account is required to use local features.</p></div></article>
+        <article><div><h3>Optional backup</h3><p>Optional encrypted Google Drive backups use the account you choose.</p></div></article>
+        <article><div><h3>Password recovery</h3><p>Store your vault and backup passwords somewhere safe outside the app. Without them, you may lose access to your data.</p></div></article>
       </div>
     </div>
   </section>
   <section class="wrapper section get-started" id="how-it-works" aria-labelledby="start-title">
-    <div class="section-heading reveal"><div><div class="eyebrow"><span class="section-number">03</span> Get started</div><h2 id="start-title">A few steps to<br>your own vault.</h2></div><p>Download the official app, choose your password and start organizing.</p></div>
-    <ol class="steps reveal">
-      <li><div class="step-top"><span>01</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></div><h3>Download and install</h3><p>Get the latest official APK from GitHub. Review the Android installation prompt.</p></li>
+    <h2 id="start-title">Set up your vault</h2>
+    <ol class="steps">
+      <li><div class="step-top"><span>01</span><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg></div><h3>Download and install</h3><p>Open the latest GitHub release. Under Assets, download the APK, open it and review the Android installation prompt.</p></li>
       <li><div class="step-top"><span>02</span><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></div><h3>Create your vault</h3><p>Choose a strong master password and add the information you want to organize.</p></li>
       <li><div class="step-top"><span>03</span><svg class="icon" aria-hidden="true"><use href="#i-cloud"/></svg></div><h3>Keep a backup</h3><p>Make an encrypted backup and verify it. Cloud backup remains optional.</p></li>
     </ol>
   </section>
   <section class="wrapper section faq-section" id="faq" aria-labelledby="faq-title">
-    <div class="faq-heading reveal"><div class="eyebrow"><span class="section-number">04</span> Good to know</div><h2 id="faq-title">A few common<br>questions.</h2><p>Need help? Contact us on <a href="https://t.me/Tp_Editz">Telegram</a>.</p></div>
-    <div class="faq-list reveal">
+    <div class="faq-heading"><h2 id="faq-title">Common questions</h2><p>Need help? Contact us on <a href="https://t.me/Tp_Editz">Telegram</a>.</p></div>
+    <div class="faq-list">
       <details><summary>Do I need a Google account?<span class="faq-icon"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span></summary><div class="answer"><p>No. Local vault features work without Google sign-in. Connecting Google Drive is optional and used for backup and restore.</p></div></details>
       <details><summary>Where are my vault records stored?<span class="faq-icon"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span></summary><div class="answer"><p>Records are encrypted on your device. Exporting or uploading a backup creates a separate encrypted copy.</p></div></details>
       <details><summary>Can I use Private Vault offline?<span class="faq-icon"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span></summary><div class="answer"><p>Yes. Local vault access does not require internet. Online services such as update checks and cloud backups require a connection.</p></div></details>
@@ -175,12 +142,12 @@
       <details><summary>What if I forget my master password?<span class="faq-icon"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span></summary><div class="answer"><p>Keep your vault and backup passwords somewhere safe. Losing a required password can prevent recovery of encrypted information.</p></div></details>
     </div>
   </section>
-  <section class="wrapper final-section reveal" aria-labelledby="download-title">
-    <div class="final-cta"><div class="final-copy"><div class="eyebrow">Private Vault for Android</div><h2 id="download-title">Make privacy personal.</h2><p>Download the latest official release.</p></div><div><a class="button primary" href="https://github.com/tpeditz/Private-vault-android-v2/releases/latest"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg> Download for Android <svg class="icon arrow" aria-hidden="true"><use href="#i-arrow"/></svg></a><span class="cta-meta">Android 7.0+ · GitHub releases</span></div></div>
+  <section class="wrapper final-section" aria-labelledby="download-title">
+    <div class="final-cta"><div class="final-copy"><h2 id="download-title">Private Vault for Android</h2><p>Find the APK under Assets on GitHub.</p></div><div><a class="button primary" href="https://github.com/tpeditz/Private-vault-android-v2/releases/latest"><svg class="icon" aria-hidden="true"><use href="#i-down"/></svg> Download for Android</a><span class="cta-meta">Android 7.0+ · GitHub releases</span></div></div>
   </section>
 </main>
 <footer class="site-footer"><div class="wrapper footer-grid">
-  <div class="footer-brand"><a class="brand" href="./"><img src="logo.png" alt="" width="36" height="36"><span>Private Vault<small>BY TP EDITZ</small></span></a><p>Developed by Tp Editz · © 2026</p></div>
+  <div class="footer-brand"><a class="brand" href="./"><img src="logo.png" alt="" width="36" height="36"><span>Private Vault</span></a><p>Developed by Tp Editz · © 2026</p></div>
   <div class="footer-links"><span>Product</span><a href="#features">Features</a><a href="https://github.com/tpeditz/Private-vault-android-v2/releases">Official releases</a></div>
   <div class="footer-links"><span>Legal</span><a href="privacy.html">Privacy policy</a><a href="terms.html">Terms of service</a></div>
   <div class="footer-links"><span>Support</span><a href="https://t.me/Tp_Editz">Telegram <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a><a href="https://www.instagram.com/tp_ediitz/">Instagram <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></div>
