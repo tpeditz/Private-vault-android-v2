@@ -4,7 +4,7 @@ REPOS={"tpeditz/Private-vault-updates","tpeditz/Private-vault-android-v2"}
 ASSETS={
  "private-vault.apk":(4614878,"f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f"),
  "update.json":(704,"4d10e4a0d74c2a693b895444309052e0a92dda0a9f35f016bf43e6d2d810e6d7"),
- "original-apk-verification.json":(823,"9c468f1bdec8347ca68008d0da9d993d1fa5319148c0e5518d4b5d36")
+ "original-apk-verification.json":(823,"9c468f1bdec8347ca68008d0da9d993d1fa5319148c0e5518d4b5e68362b5d36")
 }
 def repo():
  r=os.environ["GITHUB_REPOSITORY"]
