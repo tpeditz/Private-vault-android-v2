@@ -1,0 +1,141 @@
+[
+  {
+    "tag": "v2.1.2",
+    "published_at": "2026-12-26T10:21:34Z",
+    "name": "Private Vault 2.1.2",
+    "assets": [
+      {
+        "name": "apk-verification.json",
+        "size": 823,
+        "sha256": "9c468f1bdec8347ca68008d0da9d993d1fa5319148c0e5518d4b5e68362b5d36",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/apk-verification.json"
+      },
+      {
+        "name": "private-vault.apk",
+        "size": 4614878,
+        "sha256": "f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 704,
+        "sha256": "4d10e4a0d74c2a693b895444309052e0a92dda0a9f35f016bf43e6d2d810e6d7",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/update.json"
+      }
+    ]
+  },
+  {
+    "tag": "v2.1.1",
+    "published_at": "2026-12-10T14:42:37Z",
+    "name": "Private Vault 2.1.1",
+    "assets": [
+      {
+        "name": "private-vault.apk",
+        "size": 4548458,
+        "sha256": "9b0368ada0be8abbec917899eb8cb1b98671effc1d64ae4825b0bf18b3466a9d",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.1/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 592,
+        "sha256": "232d1b76bbe4b39e59ec9ffc82adc828ccc1cdc388a7ea861ec060f612d30718",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.1/update.json"
+      }
+    ]
+  },
+  {
+    "tag": "v2.1.0",
+    "published_at": "2026-11-26T18:47:07Z",
+    "name": "Private Vault 2.1.0",
+    "assets": [
+      {
+        "name": "private-vault.apk",
+        "size": 4451741,
+        "sha256": "e88d51153edbd5e05fd571c8e6e3637a3ab54fffd2dbd2ce1502815fc9d4225b",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.0/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 781,
+        "sha256": "fc51541a78bf613bcc90851868665b2b459ebdedf6dcd35a4fb49b87dd9748a8",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.0/update.json"
+      }
+    ]
+  },
+  {
+    "tag": "v2.0.4",
+    "published_at": "2026-11-26T11:14:20Z",
+    "name": "Private Vault 2.0.4",
+    "assets": [
+      {
+        "name": "private-vault.apk",
+        "size": 4418973,
+        "sha256": "6532171c1a563ec4b476e4e53893ed4be8b01d8f960ce12eed7155924e7f9afb",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.4/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 831,
+        "sha256": "27412dac396965248de137afcf44785e000a4ec1fbdd2510dc7f26c3f0ec54aa",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.4/update.json"
+      }
+    ]
+  },
+  {
+    "tag": "v2.0.3",
+    "published_at": "2026-11-26T03:59:13Z",
+    "name": "Private Vault 2.0.3",
+    "assets": [
+      {
+        "name": "private-vault.apk",
+        "size": 4371465,
+        "sha256": "a58fac8e0075462d8dc2c22f41e516b594b2c194e62be78ab0cda0b52b2a17d6",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.3/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 739,
+        "sha256": "bf29954090ed22ca45c540ba948d95f92f97ed3f2ceb3aa4d32808b90ccf4e8b",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.3/update.json"
+      }
+    ]
+  },
+  {
+    "tag": "v2.0.2",
+    "published_at": "2026-11-25T16:21:52Z",
+    "name": "Private Vault 2.0.2",
+    "assets": [
+      {
+        "name": "private-vault.apk",
+        "size": 4371485,
+        "sha256": "b66bdc59c454b377b46bde1e43b98fd15b5cbbe0dbb77396f7d5096505b99b6f",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.2/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 798,
+        "sha256": "b37eda12fd4ce68e02646d311d8f7c0e8d74f2c88933182751a989544cdbcfc4",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.2/update.json"
+      }
+    ]
+  },
+  {
+    "tag": "v2.0.1",
+    "published_at": "2026-11-25T15:33:00Z",
+    "name": "Private Vault 2.0.1",
+    "assets": [
+      {
+        "name": "private-vault.apk",
+        "size": 4355101,
+        "sha256": "7d6391d0d4145b38c2adb5f18c7a84362eabfce83dff349690e252793e09d594",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.1/private-vault.apk"
+      },
+      {
+        "name": "update.json",
+        "size": 806,
+        "sha256": "bac6c59b50b5c7b529f6a277101d1f0f7e6616815243c578bca7bcf9056c70c9",
+        "url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.0.1/update.json"
+      }
+    ]
+  }
+]
