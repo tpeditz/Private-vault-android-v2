@@ -1,0 +1,36 @@
+name: Stage verified existing public release copies
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stage-legacy-release-mirror
+  cancel-in-progress: false
+jobs:
+  stage:
+    # This never signs, builds or publishes an APK. Only owner-approved drafts.
+    if: github.repository == 'tpeditz/Private-vault-updates' && github.ref == 'refs/heads/main'
+    environment: production-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '15859902'
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.1.0'
+      - name: Download and verify all original public production releases
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_legacy.py --inventory scripts/legacy-inventory.json \
+            --root "$RUNNER_TEMP/legacy" --tools "$ANDROID_HOME/build-tools/36.1.0" --download
+      - name: Create and verify draft copies only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/stage_legacy_drafts.py --inventory scripts/legacy-inventory.json --root "$RUNNER_TEMP/legacy"
