@@ -1,0 +1,91 @@
+name: Prepare canonical OTA receipt for existing v2.1.2 mirror
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: private-vault-current-receipt-cutover
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.repository_id == '1446021475' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        with:
+          cmdline-tools-version: '15859902'
+          packages: 'build-tools;36.1.0'
+      - name: Pull pinned isolation image
+        run: docker pull --platform linux/amd64 docker.io/library/ubuntu@sha256:2cdbdced2e493da98397988c0b9d4da21e8d4e4294a9bda51ee17d2df95e246a
+      - name: Download and independently inspect exact existing public APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.1.2" > "$RUNNER_TEMP/mirror-release.json"
+          python3 scripts/private-cutover/receipt/inspect-mirror-release.py "$RUNNER_TEMP/mirror-release.json" verified
+          python3 scripts/private-cutover/receipt/check_github_receipt.py verified/update.json verified/private-vault.apk verified/verified-identity.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: pre-existing-apk-verified-identity
+          path: |
+            verified/verified-identity.json
+            verified/mirror-asset-id.txt
+            verified/original-apk-verification.json
+          if-no-files-found: error
+          retention-days: 1
+  receipt:
+    needs: inspect
+    if: github.repository_id == '1446021475' && github.ref == 'refs/heads/main'
+    environment: production-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: pre-existing-apk-verified-identity
+          path: verified
+      - name: Recheck exact public asset metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.1.2" > "$RUNNER_TEMP/mirror-release.json"
+      - name: Sign receipt with original key (no APK or release publication)
+        env:
+          PV_RELEASE_RECEIPT_PRIVATE_KEY: ${{ secrets.PV_RELEASE_RECEIPT_PRIVATE_KEY }}
+        run: node scripts/private-cutover/receipt/sign-migrated-receipt.mjs verified/verified-identity.json verified/original-apk-verification.json verified/mirror-asset-id.txt "$RUNNER_TEMP/mirror-release.json" verified/apk-verification.json
+      - name: Attach receipt only, no replacement of existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload v2.1.2 verified/apk-verification.json --repo "$GITHUB_REPOSITORY"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.1.2" > "$RUNNER_TEMP/final.json"
+          python3 - <<'PY'
+          import json,hashlib,pathlib,os,urllib.request
+          p=pathlib.Path("verified/apk-verification.json");b=p.read_bytes()
+          data=json.loads(pathlib.Path(os.environ["RUNNER_TEMP"],"final.json").read_text())
+          original=json.loads(pathlib.Path(os.environ["RUNNER_TEMP"],"mirror-release.json").read_text())
+          assert data["id"]==original["id"] and data["tag_name"]=="v2.1.2" and not data["draft"]
+          prior={a["name"]:(a["id"],a["digest"],a["size"]) for a in original["assets"]}
+          final={a["name"]:(a["id"],a["digest"],a["size"]) for a in data["assets"]}
+          assert {k:v for k,v in final.items() if k!="apk-verification.json"}==prior and len(final)==4
+          assert final["apk-verification.json"][1:]==("sha256:"+hashlib.sha256(b).hexdigest(),len(b))
+          claim=json.loads(json.loads(b)["payload"])
+          assert claim["assetId"]==final["private-vault.apk"][0]
+          url="https://github.com/"+os.environ["GITHUB_REPOSITORY"]+"/releases/download/v2.1.2/apk-verification.json"
+          with urllib.request.urlopen(urllib.request.Request(url,headers={"User-Agent":"PrivateVault-Receipt-Cutover"}),timeout=60) as r: assert r.read(len(b)+1)==b
+          print("Existing three release assets unchanged; canonical future OTA receipt attached and publicly verified.")
+          PY
