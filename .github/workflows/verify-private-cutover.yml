@@ -1,0 +1,57 @@
+name: Verify completed private source cutover
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public:
+    if: github.repository_id == '1446021475' && github.repository == 'tpeditz/Private-vault-android-v2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify anonymous public release, existing website APK and active policy
+        run: python3 scripts/private-cutover/postflight/verify-cutover.py public
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: public-cutover-receipt
+          path: cutover-receipt.json
+          retention-days: 1
+          if-no-files-found: error
+  source-access:
+    if: github.repository_id == '1446021475' && github.repository == 'tpeditz/Private-vault-android-v2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: production-signing
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Independently verify read-only private Actions access
+        env:
+          GH_TOKEN: ${{ secrets.PV_PRIVATE_SOURCE_ACTIONS_TOKEN }}
+        run: python3 scripts/private-cutover/postflight/verify-cutover.py source
+  website-and-receipt:
+    needs: public
+    if: github.repository_id == '1446021475' && github.repository == 'tpeditz/Private-vault-android-v2' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    environment: production-release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: public-cutover-receipt
+          path: verified
+      - name: Verify OTA receipt signature with unchanged key
+        env:
+          PV_RELEASE_RECEIPT_PRIVATE_KEY: ${{ secrets.PV_RELEASE_RECEIPT_PRIVATE_KEY }}
+        run: node scripts/private-cutover/postflight/verify-cutover-receipt.mjs verified/cutover-receipt.json
+      - name: Verify Cloudflare project credential without deployment
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 scripts/private-cutover/postflight/verify-cutover.py website
