@@ -1,0 +1,27 @@
+name: Verify private-release safety checks
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/private-cutover/**'
+      - '.github/workflows/publish-private-release.yml'
+      - '.github/workflows/private-release-safeguards.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  safeguards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate synthetic private artifact, draft, receipt and website safeguards
+        run: |
+          python3 scripts/private-cutover/test_private_artifact.py
+          python3 scripts/private-cutover/test_release_draft.py
+          node scripts/private-cutover/test-private-receipt.mjs
+          python3 -m unittest discover -s scripts/private-cutover/website -p test_stage_website_release.py
+          python3 -m py_compile scripts/private-cutover/fetch-private-artifact.py scripts/private-cutover/release_draft.py scripts/private-cutover/sign-private-apk.py scripts/private-cutover/stage-draft-website.py
+          node --check scripts/private-cutover/sign-private-receipt.mjs
