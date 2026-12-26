@@ -23,6 +23,8 @@ jobs:
         with:
           cmdline-tools-version: '15859902'
           packages: 'platform-tools platforms;android-36.1 build-tools;36.1.0'
+      - name: Validate draft mirror safeguards
+        run: python3 -m unittest discover -s scripts -p test_stage_legacy_drafts.py
       - name: Download and verify all original public production releases
         run: |
           set -euo pipefail
