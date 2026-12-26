@@ -2,7 +2,7 @@ import {createHash, createPrivateKey, createPublicKey, verify} from "node:crypto
 import {readFileSync} from "node:fs";
 try {
  const bytes=readFileSync(process.argv[2]);
- if(createHash("sha256").update(bytes).digest("hex")!=="9c468f1bdec8347ca68008d0da9d993d1fa5319148c0e5518d4b5d36") throw Error();
+ if(createHash("sha256").update(bytes).digest("hex")!=="9c468f1bdec8347ca68008d0da9d993d1fa5319148c0e5518d4b5e68362b5d36") throw Error();
  const old=JSON.parse(bytes);
  const secret=process.env.PV_RELEASE_RECEIPT_PRIVATE_KEY;
  delete process.env.PV_RELEASE_RECEIPT_PRIVATE_KEY;
