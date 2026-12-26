@@ -21,6 +21,9 @@ jobs:
         run: |
           python3 scripts/private-cutover/test_private_artifact.py
           python3 scripts/private-cutover/test_release_draft.py
+          python3 scripts/private-cutover/postflight/test_verify_cutover.py
+          python3 -m py_compile scripts/private-cutover/postflight/verify-cutover.py
+          node --check scripts/private-cutover/postflight/verify-cutover-receipt.mjs
           node scripts/private-cutover/test-private-receipt.mjs
           python3 -m unittest discover -s scripts/private-cutover/website -p test_stage_website_release.py
           python3 -m py_compile scripts/private-cutover/fetch-private-artifact.py scripts/private-cutover/release_draft.py scripts/private-cutover/sign-private-apk.py scripts/private-cutover/stage-draft-website.py
