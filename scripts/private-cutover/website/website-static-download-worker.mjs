@@ -5,7 +5,7 @@ const FIXED=/^\/downloads\/([a-f0-9]{64})\/private-vault\.apk$/;
 const APK="application/vnd.android.package-archive";
 const unavailable=()=>new Response("Download temporarily unavailable.",{status:503,headers:{"cache-control":"no-store","content-type":"text/plain; charset=utf-8","x-content-type-options":"nosniff"}});
 const valid=(manifest,hash)=>manifest&&typeof manifest==="object"&&Object.hasOwn(manifest,hash)&&Number.isSafeInteger(manifest[hash].size)&&manifest[hash].size>0&&manifest[hash].size<=25*1024*1024&&Array.isArray(manifest[hash].parts)&&manifest[hash].parts.length>0&&manifest[hash].parts.length<=32&&manifest[hash].parts.every(n=>Number.isSafeInteger(n)&&n>0&&n<=2*1024*1024)&&manifest[hash].parts.reduce((a,b)=>a+b,0)===manifest[hash].size;
-export async function handleDownload(request,env,manifest){
+async function handleDownloadResponse(request,env,manifest){
  const url=new URL(request.url);
  const match=FIXED.exec(url.pathname);
  if(!match||!valid(manifest,match[1]))return env.ASSETS.fetch(request);
@@ -32,4 +32,11 @@ export async function handleDownload(request,env,manifest){
   }
   return new Response(bytes,{status:200,headers:{"content-type":APK,"content-length":String(item.size),"content-disposition":'attachment; filename="private-vault.apk"',"x-pv-apk-sha256":hash,"x-pv-apk-size":String(item.size),"cache-control":"public, max-age=86400, immutable","x-content-type-options":"nosniff"}});
  }catch{return unavailable();}
+}
+
+export async function handleDownload(request,env,manifest){
+ const response=await handleDownloadResponse(request,env,manifest);
+ const headers=new Headers(response.headers);
+ headers.set("strict-transport-security","max-age=31536000");
+ return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
 }
