@@ -39,7 +39,7 @@
       "score_max": 100,
       "tracker_list_matches": 0,
       "scope": "exact public APK; heuristic findings require review",
-      "limitations": "Score is not a safety probability. Legacy Android compatibility and remaining dynamic/platform/native-library assessment remain open."
+      "limitations": "Score is not a safety probability. Supplementary checks are recorded in follow_up_2026_12_28; runtime IPC, memory/FORTIFY, 16 KB device execution and legacy-device assessment remain open."
     },
     "production_dependency_advisory_matches": 0,
     "production_dependency_scope": "Resolved release runtime and compile Maven packages; not every native/build tool or unknown vulnerability.",
@@ -135,7 +135,7 @@
       "independent human security review",
       "physical Google Drive sign-in and encrypted backup/restore",
       "production-signed OTA installation",
-      "broader device/platform, TLS, memory and native-library assessment",
+      "runtime IPC, app TLS, memory/FORTIFY and 16 KB device execution",
       "legacy Android security-update compatibility decision"
     ]
   },
@@ -149,5 +149,71 @@
     "Normal Android sideload and Play Protect warnings can still occur. Keep device security and Play Protect enabled.",
     "Score and detections are dated observations, not assurances.",
     "Each new release requires its own version-specific evidence. No private source, signing keys or user data are published."
-  ]
+  ],
+  "follow_up_2026_12_28": {
+    "date": "2026-12-28",
+    "scope": "Exact public signed v2.1.2 APK; supplementary maintainer-assisted static and live HTTP checks, not independent review",
+    "website_and_github_byte_match": true,
+    "zip_crc_verified": true,
+    "duplicate_zip_entries": 0,
+    "apk_signature_v2": {
+      "signed_data_signature_verified": true,
+      "signed_content_chunk_digest_verified": true,
+      "signer_certificate_sha256": "3beeff138b716168b2f166983d42496b9d24f629b75ee25bdafd16676f06a770",
+      "algorithm": "RSA PKCS#1 v1.5 with SHA-256",
+      "tampered_signature_rejected": true,
+      "tampered_content_digest_rejected": true,
+      "limitation": "Supplementary Python cryptography check; Android SDK verification performed previously."
+    },
+    "native_libraries": {
+      "tool": "GNU readelf 2.44 and Python ZIP header checks",
+      "count": 8,
+      "abis": [
+        "arm64-v8a",
+        "armeabi-v7a",
+        "x86",
+        "x86_64"
+      ],
+      "non_executable_stack": 8,
+      "full_relro": 8,
+      "stack_canary_symbol_reference": 8,
+      "no_textrel": 8,
+      "elf_load_segments_16kb_aligned": 8,
+      "uncompressed_zip_data_16kb_aligned": 8,
+      "fortify_chk_imports_detected": 0,
+      "limitation": "Symbol checks do not establish full compiler hardening or runtime memory safety; FORTIFY and 16 KB device execution remain open."
+    },
+    "platform": {
+      "declared_components": 22,
+      "exported_components": 5,
+      "exported_library_components_declaring_permissions": 4,
+      "intentional_exported_launcher_share_activity": 1,
+      "non_exported_providers": 2,
+      "packaged_config_observations": [
+        "OTA-only FileProvider paths",
+        "cleartext disabled, system certificate trust",
+        "backup and device-transfer exclusions for database, shared preferences and files"
+      ],
+      "limitation": "Static manifest and packaged XML plus scoped source corroboration, not runtime permission/IPC or malformed-intent testing."
+    },
+    "ota": {
+      "public_manifest_and_receipt_identity_claims_match_exact_apk": true,
+      "separate_receipt_signature_independently_reverified": false,
+      "receipt_signature_limitation": "Verification public key unavailable in this assessment",
+      "physical_signed_update_install_verified": false
+    },
+    "website": {
+      "http_redirects_to_https": true,
+      "hsts_max_age_seconds": 31536000,
+      "csp_present": true,
+      "frame_denial": true,
+      "nosniff": true,
+      "no_referrer": true,
+      "permissions_policy_present": true
+    },
+    "references": [
+      "https://mas.owasp.org/MASTG/knowledge/android/MASVS-CODE/MASTG-KNOW-0006/",
+      "https://developer.android.com/guide/practices/page-sizes"
+    ]
+  }
 }
