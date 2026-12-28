@@ -48,7 +48,7 @@ Candidate was not published as a new signed APK. Do not apply these candidate re
 - independent human security review
 - physical Google Drive sign-in and encrypted backup/restore
 - production-signed OTA installation
-- broader device/platform, TLS, memory and native-library assessment
+- runtime IPC, app TLS, memory/FORTIFY and 16 KB device execution
 - legacy Android security-update compatibility decision
 Independent human security review: NOT COMPLETED. No independent audit certification claimed. OWASP MASVS is a public testing standard, not a certificate issued by OWASP.
 Framework: https://mas.owasp.org/MASVS/
@@ -65,3 +65,12 @@ Do not submit real passwords, vaults, personal records or credentials.
 Machine-readable summary: https://tpvault.pages.dev/security-evidence-v2.1.2.json
 Security & Trust page: https://tpvault.pages.dev/security
 Maintainer-authored summary. Raw private security logs and source are not published; public receipt and external scan links can be checked independently.
+
+7. FOLLOW-UP CHECKS ON THE EXACT SIGNED PUBLIC APK (28 DECEMBER 2026)
+- Re-downloaded the official website and GitHub APKs; byte-for-byte match, 4,614,878 bytes, the same SHA-256 above. ZIP CRC validation and duplicate-entry check passed.
+- Supplementary APK Signature Scheme v2 verification: Python cryptography verified the RSA PKCS#1 v1.5/SHA-256 signature over signed data, the signed chunk digest and the signer certificate hash. Altered signature and in-memory content samples rejected. This does not replace Android SDK apksigner/platform verification performed earlier.
+- GNU readelf 2.44 inspected all eight shared objects (AndroidX graphics path and DataStore shared counter across arm64-v8a, armeabi-v7a, x86 and x86_64): 8/8 non-executable stack, 8/8 full RELRO, 8/8 stack-canary symbol references, 8/8 without TEXTREL tags, 8/8 with 16 KB load-segment alignment and uncompressed ZIP data aligned to 16 KB. No fortified _chk imports detected; their absence does not establish an exploitable bug or prove compiler FORTIFY settings. Runtime 16 KB compatibility, upstream native FORTIFY assessment and memory testing remain open.
+- Decoded binary Android manifest: 22 declared components; five exported (one intentional launcher/text-share activity, four library components with declared permissions). Two providers non-exported. Packaged XML and reviewed source contain OTA-only FileProvider paths, cleartext disabled/system certificate trust, and cloud backup/device-transfer exclusions for database, shared preferences and app files. No debuggable flag; application backup disabled. Permission declarations are not proof of runtime authorization. Malformed-intent, permission and IPC runtime testing remain open.
+- OTA metadata and receipt payload identity claims match the downloaded APK, including version, package, size, digest, certificate and GitHub URL. The separate receipt signature was not reverified (verification public key unavailable in this assessment). Physical production-signed OTA flow is still unverified; no new APK was released.
+- Live security page: HTTP redirected to HTTPS; HTTPS response contained HSTS (31536000 seconds), restrictive CSP, X-Frame-Options DENY, nosniff, no-referrer and permissions policy. No claim of app-wide TLS pinning or runtime TLS interception testing.
+- Method references: https://mas.owasp.org/MASTG/knowledge/android/MASVS-CODE/MASTG-KNOW-0006/ and https://developer.android.com/guide/practices/page-sizes. Maintainer-assisted technical assessment, not independent certification. No private source or user data published.
