@@ -1,0 +1,67 @@
+PRIVATE VAULT — SECURITY EVIDENCE REPORT
+Published: 28 December 2026 | Maintainer: Tp Editz
+Status: Maintainer security review and test evidence — NOT an independent audit or certification.
+
+1. EXACT PUBLIC APK — v2.1.2 (build 8)
+Package: com.tpeditz.privatevault.v2
+SHA-256: f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f
+Size: 4614878 bytes
+Publisher certificate SHA-256: 3beeff138b716168b2f166983d42496b9d24f629b75ee25bdafd16676f06a770
+Official download: https://tpvault.pages.dev/downloads/f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f/private-vault.apk
+Public GitHub release: https://github.com/tpeditz/Private-vault-android-v2/releases/tag/v2.1.2
+Signed verification receipt: https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/apk-verification.json
+OTA metadata: https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/update.json
+27 Dec 2026: Android SDK signature checked; website and GitHub APK bytes matched; signed APK installed and started offline on Android 15 emulator.
+Manifest review: no debuggable flag; Android system backup disabled; cleartext HTTP disabled by network policy; min API 24, target API 36.
+Release-linked source checks: 227 unit tests passed, none failed or skipped; app and Gradle files matched release-linked source. No reproducible-build claim.
+Release-linked source review observed Argon2id, AES-GCM authenticated encryption, SecureRandom, biometric Keystore and signed update verification. Not a full cryptographic audit.
+Resolved production release compile/runtime Maven dependency scan: no known advisory matches; this is not exhaustive native or build-tool coverage.
+MobSF 4.7.1 scanned exact public APK: heuristic score 55/100, zero matches in the scanner's tracker list. This is not a probability of safety. Older Android compatibility and additional platform, memory, network and native-library checks remain open.
+
+2. DATED THIRD-PARTY SCAN OBSERVATIONS
+2026-12-27 | VirusTotal | public APK: 0/68 detections | maintainer-supplied snapshot, not independently rerun | https://www.virustotal.com/gui/file/f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f
+2026-12-27 | VirusTotal | website URL: 0/93 detections | maintainer-supplied snapshot, not independently rerun | https://www.virustotal.com/gui/home/url
+2026-12-27 | Qualys SSL Labs | website TLS: A | maintainer-supplied snapshot, not independently rerun | https://www.ssllabs.com/ssltest/analyze.html?d=tpvault.pages.dev
+2026-12-27 | MDN Observatory | website headers: A+ | maintainer-supplied snapshot, not independently rerun | https://developer.mozilla.org/en-US/observatory
+2026-12-27 | Security Headers | website headers: A+ | rechecked after HSTS change | https://securityheaders.com/?q=tpvault.pages.dev&followRedirects=on
+These scores were observations at the recorded date; use the tools to recheck. Zero antivirus detections does not establish zero vulnerabilities.
+
+3. SEPARATE PRIVATE CANDIDATE — NOT THE PUBLIC APK
+Version: 2.1.2-debug; package: com.tpeditz.privatevault.v2.debug
+Private source revision: 4d1b78c67221348470341a5f55d310726da5fc31
+27 Dec 2026: 229 unit tests passed; 21 targeted Android 15 instrumentation tests passed; post-merge CI succeeded across all five jobs.
+Resolved Maven dependency gate: 212 unique packages, zero reported known advisory matches. Production dependency graphs unchanged after test-only dependency fixes.
+Gitleaks: no unreviewed matches. Trivy high/critical gate passed for supported dependencies. This is limited evidence, not exhaustive detection.
+28 Dec 2026: Maintainer reported the following physical device checks passed with synthetic data on the isolated debug APK (not independently observed):
+- Installation and startup
+- Master password and vault locking
+- Encrypted local backup and correct/incorrect password restoration
+- Biometric unlock and privacy protection
+- Offline operation and restart data persistence
+Google Drive authentication: unresolved/unverified; the debug connection was reported unsuccessful. Production signed OTA update installation has not been verified end-to-end.
+Candidate was not published as a new signed APK. Do not apply these candidate results to the exact public binary.
+
+4. STAGING BACKEND CHECKS
+27 Dec 2026: 15 synthetic database authorization denials and 5 negative HTTP access checks passed in staging. Not a comprehensive penetration test. No production user records accessed.
+
+5. REMAINING WORK & LIMITATIONS
+- independent human security review
+- physical Google Drive sign-in and encrypted backup/restore
+- production-signed OTA installation
+- broader device/platform, TLS, memory and native-library assessment
+- legacy Android security-update compatibility decision
+Independent human security review: NOT COMPLETED. No independent audit certification claimed. OWASP MASVS is a public testing standard, not a certificate issued by OWASP.
+Framework: https://mas.owasp.org/MASVS/
+- No test or scan guarantees the absence of vulnerabilities, malware, or future attacks.
+- Normal Android sideload and Play Protect warnings can still occur. Keep device security and Play Protect enabled.
+- Score and detections are dated observations, not assurances.
+- Each new release requires its own version-specific evidence. No private source, signing keys or user data are published.
+
+6. RESPONSIBLE DISCLOSURE
+Public security policy: https://github.com/tpeditz/Private-vault-android-v2/security/policy
+Private vulnerability reporting (enabled): https://github.com/tpeditz/Private-vault-android-v2/security/advisories/new
+Do not submit real passwords, vaults, personal records or credentials.
+
+Machine-readable summary: https://tpvault.pages.dev/security-evidence-v2.1.2.json
+Security & Trust page: https://tpvault.pages.dev/security
+Maintainer-authored summary. Raw private security logs and source are not published; public receipt and external scan links can be checked independently.
