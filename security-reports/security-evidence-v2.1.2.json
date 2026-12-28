@@ -1,0 +1,153 @@
+{
+  "schema_version": 1,
+  "report_type": "Maintainer security evidence summary, not independent certification",
+  "published_date": "2026-12-28",
+  "publisher": "Tp Editz",
+  "official_website": "https://tpvault.pages.dev",
+  "security_page": "https://tpvault.pages.dev/security",
+  "public_release": {
+    "version": "2.1.2",
+    "version_code": 8,
+    "package_name": "com.tpeditz.privatevault.v2",
+    "sha256": "f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f",
+    "size_bytes": 4614878,
+    "publisher_certificate_sha256": "3beeff138b716168b2f166983d42496b9d24f629b75ee25bdafd16676f06a770",
+    "release_url": "https://github.com/tpeditz/Private-vault-android-v2/releases/tag/v2.1.2",
+    "apk_url": "https://tpvault.pages.dev/downloads/f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f/private-vault.apk",
+    "github_apk_url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/private-vault.apk",
+    "verification_receipt_url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/apk-verification.json",
+    "ota_manifest_url": "https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/update.json",
+    "public_apk_signature_verified": true,
+    "website_download_matches_official_apk": true,
+    "debuggable": false,
+    "android_system_backup_disabled": true,
+    "cleartext_http_disabled_by_manifest_network_policy": true,
+    "minimum_android_api": 24,
+    "target_android_api": 36,
+    "offline_android_15_emulator_startup": "passed",
+    "verification_date": "2026-12-27",
+    "release_linked_source_unit_tests": {
+      "passed": 227,
+      "failed": 0,
+      "skipped": 0,
+      "scope": "app and Gradle files matched the release-linked source snapshot; not reproducible-build proof"
+    },
+    "static_analysis": {
+      "tool": "MobSF",
+      "version": "4.7.1",
+      "score": 55,
+      "score_max": 100,
+      "tracker_list_matches": 0,
+      "scope": "exact public APK; heuristic findings require review",
+      "limitations": "Score is not a safety probability. Legacy Android compatibility and remaining dynamic/platform/native-library assessment remain open."
+    },
+    "production_dependency_advisory_matches": 0,
+    "production_dependency_scope": "Resolved release runtime and compile Maven packages; not every native/build tool or unknown vulnerability.",
+    "source_observations": "Release-linked manual code review observed Argon2id and AES-GCM authenticated encryption, SecureRandom, biometric Keystore and update integrity checks; not a full cryptographic audit."
+  },
+  "dated_external_scan_observations": [
+    {
+      "target": "public APK",
+      "tool": "VirusTotal",
+      "date": "2026-12-27",
+      "detections": 0,
+      "engines": 68,
+      "provenance": "maintainer-supplied snapshot, not independently rerun",
+      "url": "https://www.virustotal.com/gui/file/f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f"
+    },
+    {
+      "target": "website URL",
+      "tool": "VirusTotal",
+      "date": "2026-12-27",
+      "detections": 0,
+      "engines": 93,
+      "provenance": "maintainer-supplied snapshot, not independently rerun",
+      "url": "https://www.virustotal.com/gui/home/url"
+    },
+    {
+      "target": "website TLS",
+      "tool": "Qualys SSL Labs",
+      "date": "2026-12-27",
+      "grade": "A",
+      "provenance": "maintainer-supplied snapshot, not independently rerun",
+      "url": "https://www.ssllabs.com/ssltest/analyze.html?d=tpvault.pages.dev"
+    },
+    {
+      "target": "website headers",
+      "tool": "MDN Observatory",
+      "date": "2026-12-27",
+      "grade": "A+",
+      "provenance": "maintainer-supplied snapshot, not independently rerun",
+      "url": "https://developer.mozilla.org/en-US/observatory"
+    },
+    {
+      "target": "website headers",
+      "tool": "Security Headers",
+      "date": "2026-12-27",
+      "grade": "A+",
+      "provenance": "rechecked after HSTS change",
+      "url": "https://securityheaders.com/?q=tpvault.pages.dev&followRedirects=on"
+    }
+  ],
+  "private_candidate": {
+    "version": "2.1.2-debug",
+    "package_name": "com.tpeditz.privatevault.v2.debug",
+    "source_commit": "4d1b78c67221348470341a5f55d310726da5fc31",
+    "scope": "Newer private source and isolated debug test APK; not the signed public APK and not a public release.",
+    "automated_date": "2026-12-27",
+    "unit_tests": {
+      "passed": 229,
+      "failed": 0,
+      "skipped": 0
+    },
+    "targeted_android_15_tests": {
+      "passed": 21,
+      "failed": 0
+    },
+    "resolved_dependency_packages": 212,
+    "known_advisory_matches": 0,
+    "post_merge_ci": "all five jobs passed",
+    "gitleaks": "no unreviewed matches",
+    "trivy": "high/critical gate passed for supported dependencies",
+    "physical_device_date": "2026-12-28",
+    "physical_device_provenance": "Maintainer-reported using synthetic data on an isolated debug build, not independently observed",
+    "physical_device_checks": [
+      "Installation and startup",
+      "Master password and vault locking",
+      "Encrypted local backup and correct/incorrect password restoration",
+      "Biometric unlock and privacy protection",
+      "Offline operation and restart data persistence"
+    ],
+    "physical_google_drive": "unverified; debug sign-in reported unsuccessful; root cause not confirmed",
+    "physical_production_ota": "not verified end-to-end"
+  },
+  "staging_backend": {
+    "date": "2026-12-27",
+    "synthetic_authorization_denial_checks_passed": 15,
+    "negative_http_checks_passed": 5,
+    "scope": "Staging, not comprehensive backend penetration testing; no production user records accessed."
+  },
+  "independent_review": {
+    "completed": false,
+    "certification_claimed": false,
+    "framework_reference": "https://mas.owasp.org/MASVS/",
+    "remaining": [
+      "independent human security review",
+      "physical Google Drive sign-in and encrypted backup/restore",
+      "production-signed OTA installation",
+      "broader device/platform, TLS, memory and native-library assessment",
+      "legacy Android security-update compatibility decision"
+    ]
+  },
+  "vulnerability_reporting": {
+    "enabled": true,
+    "policy_url": "https://github.com/tpeditz/Private-vault-android-v2/security/policy",
+    "private_report_url": "https://github.com/tpeditz/Private-vault-android-v2/security/advisories/new"
+  },
+  "disclaimers": [
+    "No test or scan guarantees the absence of vulnerabilities, malware, or future attacks.",
+    "Normal Android sideload and Play Protect warnings can still occur. Keep device security and Play Protect enabled.",
+    "Score and detections are dated observations, not assurances.",
+    "Each new release requires its own version-specific evidence. No private source, signing keys or user data are published."
+  ]
+}
