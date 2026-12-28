@@ -46,7 +46,7 @@ Candidate was not published as a new signed APK. Do not apply these candidate re
 
 5. REMAINING WORK & LIMITATIONS
 - independent human security review
-- physical Google Drive sign-in and encrypted backup/restore
+- Google Drive sign-out and revocation testing (signed-build sign-in, backup and restore subsequently reported passed; see section 8)
 - production-signed OTA installation
 - runtime IPC, app TLS, memory/FORTIFY and 16 KB device execution
 - legacy Android security-update compatibility decision
@@ -74,3 +74,7 @@ Maintainer-authored summary. Raw private security logs and source are not publis
 - OTA metadata and receipt payload identity claims match the downloaded APK, including version, package, size, digest, certificate and GitHub URL. The separate receipt signature was not reverified (verification public key unavailable in this assessment). Physical production-signed OTA flow is still unverified; no new APK was released.
 - Live security page: HTTP redirected to HTTPS; HTTPS response contained HSTS (31536000 seconds), restrictive CSP, X-Frame-Options DENY, nosniff, no-referrer and permissions policy. No claim of app-wide TLS pinning or runtime TLS interception testing.
 - Method references: https://mas.owasp.org/MASTG/knowledge/android/MASVS-CODE/MASTG-KNOW-0006/ and https://developer.android.com/guide/practices/page-sizes. Maintainer-assisted technical assessment, not independent certification. No private source or user data published.
+
+8. FOLLOW-UP OWNER-REPORTED PHYSICAL GOOGLE DRIVE TEST (28 DECEMBER 2026)
+The maintainer explicitly confirmed Google sign-in, encrypted Google Drive backup creation and restoration both passed on the public signed v2.1.2 in a separate synthetic test vault. Not independently observed. This does not resolve the isolated debug-build Google connection failure. Sign-out/revocation remains unverified unless separately confirmed.
+Additional native provenance: all eight bundled native library files were byte-identical to the corresponding AndroidX graphics-path 1.0.1 and datastore-core-android 1.1.7 AAR libraries downloaded from Google's Maven repository. This verifies binary provenance against those published dependencies, not an upstream source or runtime memory audit.
