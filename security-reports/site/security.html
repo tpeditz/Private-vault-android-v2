@@ -61,7 +61,7 @@
       <p>These checks were performed on the exact public v2.1.2 binary, downloaded again from the website and GitHub. Both copies were identical.</p>
       <ul class="trust-summary">
         <li>APK Signature Scheme v2 signed-data signature, signed-content digest and established publisher certificate cross-checked using Python cryptography; altered signature and content samples were rejected. This supplements the earlier Android SDK verification.</li>
-        <li>8/8 bundled native libraries across four ABIs had non-executable stacks, full RELRO, stack-canary symbol references, no TEXTREL tag and 16 KB ELF and ZIP alignment. Static evidence only; full FORTIFY analysis, memory testing and 16 KB device execution remain open.</li>
+        <li>8/8 bundled native libraries across four ABIs had non-executable stacks, full RELRO, stack-canary symbol references, no TEXTREL tag and 16 KB ELF and ZIP alignment. All 8 matched the original Google Maven AndroidX graphics-path 1.0.1 and datastore-core-android 1.1.7 library bytes. Static evidence only; full FORTIFY analysis, memory testing and 16 KB device execution remain open.</li>
         <li>Decoded APK manifest: 22 components, five exported. Four exported library components declare permissions; the launcher/text-sharing activity is intentionally exported. Both content providers are non-exported. Packaged configuration restricts cleartext traffic and system backup and limits FileProvider paths to OTA files. Runtime IPC authorization and malformed-intent testing remain open.</li>
         <li>Public OTA manifest and receipt identity claims match the exact APK, version, size and certificate. The separate receipt signature was not reverified in this check; the receipt public key was unavailable. A physical signed update installation remains unverified.</li>
         <li>Live security page returned HTTPS with HSTS, CSP, frame denial, MIME-sniffing protection, referrer and permissions policies; HTTP redirects to HTTPS. No claim of app-wide certificate pinning.</li>
@@ -78,9 +78,13 @@
         <li>15 synthetic database authorization denials and 5 negative HTTP access checks passed in staging, not a full backend penetration test.</li>
       </ul>
     </section>
+    <section aria-labelledby="physical-heading">
+      <h2 id="physical-heading">Signed release — owner-reported Google Drive test</h2>
+      <p>On 28 December 2026 the maintainer confirmed that Google sign-in, encrypted Google Drive backup creation and restoration passed on the public signed v2.1.2 APK using a separate synthetic-data test vault. These are maintainer-reported outcomes, not independently observed. The debug-build connection failure remains separate.</p>
+    </section>
     <section aria-labelledby="remaining-heading">
       <h2 id="remaining-heading">Remaining verification</h2>
-      <p>Independent human review has <strong>not been completed</strong>. Google Drive end-to-end testing, production-signed OTA installation, and runtime IPC, app TLS, memory/FORTIFY, 16 KB device execution and older-device review remain open. Google connection was reported unsuccessful in the debug build; its cause has not been confirmed.</p>
+      <p>Independent human review has <strong>not been completed</strong>. Google Drive sign-out/revocation testing, production-signed OTA installation, and runtime IPC, app TLS, memory/FORTIFY, 16 KB device execution and older-device review remain open. Google connection was reported unsuccessful in the debug build; its cause has not been confirmed.</p>
       <p>These results are bounded by their scope and date. Keep Play Protect enabled. Normal Android installation warnings can still appear; an audit does not remove them.</p>
     </section>
     <section aria-labelledby="hash-heading">
