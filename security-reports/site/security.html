@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Security &amp; Trust | Private Vault</title>
+  <meta name="description" content="Version-specific Private Vault v2.1.2 APK verification, published security evidence, testing scope and private vulnerability reporting.">
+  <link rel="alternate" type="application/json" href="/security-evidence-v2.1.2.json" title="Machine-readable security evidence">
+  <link rel="canonical" href="https://tpvault.pages.dev/security">
+  <link rel="icon" href="/assets/vault.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/vault.css">
+  <link rel="stylesheet" href="/security-trust.css">
+</head>
+<body>
+  <main class="trust">
+    <a class="trust-brand" href="/"><img src="/assets/vault.svg" width="32" height="36" alt=""> Private Vault</a>
+    <h1>Security &amp; Trust</h1>
+    <p class="trust-intro">Verify your download, review security evidence and report concerns privately.</p>
+    <section class="trust-summary" aria-labelledby="release-heading">
+      <h2 id="release-heading">Verified release: v2.1.2</h2>
+      <p>Build 8 · Evidence updated <time datetime="2026-12-28">28 December 2026</time></p>
+      <ul><li>Official APK and website download matched byte for byte.</li><li>Android publisher signature verified against the established signing certificate.</li><li>Released APK manifest: no debuggable flag, Android system backup disabled, cleartext HTTP disabled by network policy.</li></ul>
+      <a class="trust-action" href="https://github.com/tpeditz/Private-vault-android-v2/releases/tag/v2.1.2">View official release &amp; verification receipt</a>
+      <p class="trust-note">This is version-specific maintainer evidence, not an independent certification. No security review can guarantee a vulnerability-free application.</p>
+    </section>
+    <section aria-labelledby="scan-heading">
+      <h2 id="scan-heading">Third-party scan evidence</h2>
+      <p>Historical observations on 27 December 2026. VirusTotal, SSL Labs and MDN scores are maintainer-supplied snapshots; Security Headers was rechecked after the HSTS upgrade. Links open the report or scanner to check again.</p>
+      <div class="trust-checks">
+        <a href="https://www.virustotal.com/gui/file/f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f"><span>VirusTotal · v2.1.2 APK</span><strong>0/68 detections</strong></a>
+        <a href="https://www.virustotal.com/gui/home/url"><span>VirusTotal · website URL</span><strong>0/93 detections</strong></a>
+        <a href="https://www.ssllabs.com/ssltest/analyze.html?d=tpvault.pages.dev"><span>Qualys SSL Labs</span><strong>Grade A</strong></a>
+        <a href="https://developer.mozilla.org/en-US/observatory"><span>MDN Observatory</span><strong>Grade A+</strong></a>
+        <a href="https://securityheaders.com/?q=tpvault.pages.dev&amp;followRedirects=on"><span>Security Headers</span><strong>Grade A+</strong></a>
+      </div>
+      <p class="trust-note">These are dated results, not live scores. Zero antivirus detections does not mean zero vulnerabilities. A full independent professional audit has not been established.</p>
+    </section>
+    <section aria-labelledby="reports-heading">
+      <h2 id="reports-heading">Security evidence reports</h2>
+      <p>Version-specific evidence and limitations, published 28 December 2026.</p>
+      <div class="trust-checks">
+        <a href="/security-report-v2.1.2.txt"><span>Read the full security report</span><strong>Plain text</strong></a>
+        <a href="/security-evidence-v2.1.2.json"><span>Machine-readable evidence</span><strong>JSON</strong></a>
+        <a href="https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/apk-verification.json"><span>Release verification receipt</span><strong>Signed receipt</strong></a>
+        <a href="https://github.com/tpeditz/Private-vault-android-v2/blob/main/security-reports/security-report-v2.1.2.txt"><span>Public report archive</span><strong>GitHub</strong></a>
+      </div>
+    </section>
+    <section aria-labelledby="binary-heading">
+      <h2 id="binary-heading">Published APK — what was tested</h2>
+      <p><strong>Scope:</strong> exact signed v2.1.2 APK, package com.tpeditz.privatevault.v2, and release-linked source where stated. Checks recorded 27 December 2026.</p>
+      <ul class="trust-summary">
+        <li>Exact signed public APK installed and started offline on Android 15 emulator.</li>
+        <li>227/227 unit tests passed on source matching the release-linked app and Gradle files; not a reproducible-build claim.</li>
+        <li>No known advisory matches in the resolved production release compile/runtime dependencies.</li>
+        <li>MobSF 4.7.1 static analysis: heuristic score 55/100; zero matches in its tracker list. Remaining findings require review; the score is not a probability of safety.</li>
+        <li>Release-linked review observed Argon2id, AES-GCM authenticated encryption and signed update verification; this is not a full cryptographic audit.</li>
+      </ul>
+    </section>
+    <section aria-labelledby="candidate-heading">
+      <h2 id="candidate-heading">Separate private test build</h2>
+      <p>The newer 2.1.2-debug candidate is <strong>not the APK currently offered for public download</strong>.</p>
+      <ul class="trust-summary">
+        <li>229/229 unit tests and 21/21 targeted Android runtime tests passed; all post-merge CI jobs passed.</li>
+        <li>212 resolved dependency packages, zero known advisory matches; separate secret scan and supported high/critical dependency gate passed.</li>
+        <li>On 28 December, the maintainer reported successful physical tests with dummy data: startup, password locking, backup and restore, biometric and privacy checks, offline use and reboot persistence. These results were not independently observed.</li>
+        <li>15 synthetic database authorization denials and 5 negative HTTP access checks passed in staging, not a full backend penetration test.</li>
+      </ul>
+    </section>
+    <section aria-labelledby="remaining-heading">
+      <h2 id="remaining-heading">Remaining verification</h2>
+      <p>Independent human review has <strong>not been completed</strong>. Google Drive end-to-end testing, production-signed OTA installation, and wider platform, TLS, memory, native-library and older-device review remain open. Google connection was reported unsuccessful in the debug build; its cause has not been confirmed.</p>
+      <p>These results are bounded by their scope and date. Keep Play Protect enabled. Normal Android installation warnings can still appear; an audit does not remove them.</p>
+    </section>
+    <section aria-labelledby="hash-heading">
+      <h2 id="hash-heading">Verify the APK</h2>
+      <p>The SHA-256 checksum for v2.1.2 is:</p>
+      <code class="trust-checksum">f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f</code>
+      <p><a href="https://tpvault.pages.dev/downloads/f46dcbe17796c9aa3ac63fddd66b551da8583bb954bbf51b55b52f1da796d26f/private-vault.apk">Download exact v2.1.2 APK</a> · <a href="https://github.com/tpeditz/Private-vault-android-v2/releases/download/v2.1.2/private-vault.apk">GitHub copy</a></p><p>Use the official download page for the latest approved version. Each new version needs its own checks and checksum. Keep Google Play Protect enabled; Android may display standard installation permission prompts.</p>
+      <a href="/">Return to the official download page</a>
+    </section>
+    <section aria-labelledby="report-heading">
+      <h2 id="report-heading">Report a security issue</h2>
+      <p>Use <a href="https://github.com/tpeditz/Private-vault-android-v2/security/advisories/new">GitHub private vulnerability reporting</a> or <a href="https://t.me/Tp_Editz">contact Tp Editz privately on Telegram</a>. See our <a href="https://github.com/tpeditz/Private-vault-android-v2/security/policy">security policy</a>. Include the affected version and a sanitized description. Never send actual vault contents, passwords or recovery keys.</p>
+    </section>
+    <footer class="trust-footer">
+      <span>Developed by Tp Editz</span>
+      <a href="/privacy.html">Privacy policy</a>
+      <a href="/terms.html">Terms of service</a>
+    </footer>
+  </main>
+</body>
+</html>
