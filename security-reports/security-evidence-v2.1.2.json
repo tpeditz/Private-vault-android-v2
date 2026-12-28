@@ -133,7 +133,7 @@
     "framework_reference": "https://mas.owasp.org/MASVS/",
     "remaining": [
       "independent human security review",
-      "physical Google Drive sign-in and encrypted backup/restore",
+      "Google Drive sign-out/revocation testing",
       "production-signed OTA installation",
       "runtime IPC, app TLS, memory/FORTIFY and 16 KB device execution",
       "legacy Android security-update compatibility decision"
@@ -181,7 +181,12 @@
       "elf_load_segments_16kb_aligned": 8,
       "uncompressed_zip_data_16kb_aligned": 8,
       "fortify_chk_imports_detected": 0,
-      "limitation": "Symbol checks do not establish full compiler hardening or runtime memory safety; FORTIFY and 16 KB device execution remain open."
+      "limitation": "Symbol checks do not establish full compiler hardening or runtime memory safety; FORTIFY and 16 KB device execution remain open.",
+      "google_maven_binary_match_count": 8,
+      "google_maven_artifacts": [
+        "androidx.graphics:graphics-path:1.0.1",
+        "androidx.datastore:datastore-core-android:1.1.7"
+      ]
     },
     "platform": {
       "declared_components": 22,
@@ -214,6 +219,16 @@
     "references": [
       "https://mas.owasp.org/MASTG/knowledge/android/MASVS-CODE/MASTG-KNOW-0006/",
       "https://developer.android.com/guide/practices/page-sizes"
-    ]
+    ],
+    "owner_reported_signed_release_google_drive": {
+      "date": "2026-12-28",
+      "scope": "public signed v2.1.2, separate synthetic test vault per maintainer confirmation",
+      "google_sign_in": "owner_reported_pass",
+      "encrypted_backup_creation": "owner_reported_pass",
+      "encrypted_backup_restore": "owner_reported_pass",
+      "independently_observed": false,
+      "sign_out_and_revocation": "unverified",
+      "separate_debug_sign_in_issue": "unresolved"
+    }
   }
 }
